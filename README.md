@@ -1,6 +1,6 @@
 # vector-xmr-bot
 
-XMR / BTC price and conversion bot for [Vector](https://vectorapp.io), built on
+XMR (plus top coins) price and conversion bot for [Vector](https://vectorapp.io), built on
 `vector_sdk` 0.14. Its commands show up in Vector's `/` picker.
 
 ## Commands
@@ -14,22 +14,25 @@ XMR / BTC price and conversion bot for [Vector](https://vectorapp.io), built on
 
 `/convert` accepts: `$300 to xmr`, `300usd xmr`, `300$ -> xmr`, `2.5 xmr in eur`,
 `1k ₺ to xmr`, `0.01 btc to xmr`, `50k sats`, `1 btc to sats`, `1,250.50 usd to xmr`,
-`$300 xmr +3%`. Units: xmr btc sats usd eur gbp try jpy cad aud chf, or $ € £ ₺ ¥ ɱ ₿.
+`$300 xmr +3%`. Coins: xmr btc eth bnb xrp sol trx hype zec doge ltc, plus sats. Fiat: usd eur gbp try jpy
+cad aud chf. Symbols: $ € £ ₺ ¥ ɱ ₿ Ξ Ł. `/convert 1 sol` gives a coin's price.
 No target means crypto → USD, fiat → XMR. Fiat → fiat is refused.
 
 Markup can be written with symbols (`+3%`, `+3`) or in words (`w/ 3 markup`,
 `with 3% premium`, `markup 3`, `plus 2 fee`). A number next to a markup word is always a
 percent, so `3` means 3%.
 
-Markup marks up XMR's price (BTC's if no XMR in the pair): buying XMR gets less, selling
+Markup marks up XMR's price (in pairs w/o XMR, the coin being bought, or sold for fiat): buying XMR gets less, selling
 gets more. A saved default applies whenever a `/convert` or `/xmr` has no `+N%`;
 `+0%` skips it for one query. Defaults are stored per npub in `$VECTOR_DATA_DIR/markups.json`.
 
 ## Prices
 
-1. Kraken public ticker (last trade), no key
-2. Pyth Hermes, only if `PYTH_API_KEY` is set (paid since Aug 2026)
-3. CoinGecko `simple/price`, no key
+1. Kraken public ticker (last trade), no key, all coins in one request
+2. Pyth Hermes for XMR/BTC, only if `PYTH_API_KEY` is set (paid since Aug 2026)
+3. CoinGecko `simple/price`, no key, fills any coin the sources above missed
+
+To add a coin: one entry in `src/coins.rs`.
 
 Fiat crosses (EUR, GBP, TRY…) come from ECB reference rates via Frankfurter, refreshed
 every 6h. Crypto prices are cached 60s; if every source is down, a price up to 15 min old

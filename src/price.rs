@@ -1,4 +1,4 @@
-//! Price layer: crypto prices in USD (Kraken → Pyth if keyed → CoinGecko) and
+//! Price layer: coin prices in USD (Kraken, gaps filled by Pyth if keyed, then CoinGecko) and
 //! fiat crosses (ECB reference rates via Frankfurter). Cached so a busy room
 //! costs about one request a minute.
 //!
@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use vector_sdk::net::build_http_client;
 
-use crate::parse::Fiat;
+use crate::parse::{Coin, Fiat};
 
 const CRYPTO_TTL: Duration = Duration::from_secs(60);
 /// Serve an older price (clearly aged) if every source is down.
@@ -22,14 +22,12 @@ const FX_TTL: Duration = Duration::from_secs(6 * 3600);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 const UA: &str = "vector-xmr-bot/0.1";
 
-const PYTH_XMR_USD: &str = "0x46b8cc9347f04391764a0361e0b17c3ba394b001e7c304f7650f6376e37c321d";
-const PYTH_BTC_USD: &str = "0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43";
-
 #[derive(Clone, Debug)]
 pub struct Crypto {
-    pub xmr_usd: f64,
-    pub btc_usd: f64,
-    pub source: &'static str,
+    /// USD price per coin.
+    pub usd: HashMap<Coin, f64>,
+    /// Which source(s) the prices came from, e.g. "Kraken" or "Kraken+CoinGecko".
+    pub source: String,
     pub fetched: Instant,
 }
 
@@ -78,81 +76,108 @@ fn num(v: &Value) -> Option<f64> {
     .filter(|x| x.is_finite() && *x > 0.0)
 }
 
-async fn from_kraken() -> Result<(f64, f64), String> {
-    let v = get_json("https://api.kraken.com/0/public/Ticker?pair=XMRUSD,XBTUSD", None).await?;
+type Prices = HashMap<Coin, f64>;
+
+/// All coins in one request. Returns whatever Kraken answered for.
+async fn from_kraken() -> Result<Prices, String> {
+    let pairs: Vec<&str> = Coin::ALL.iter().map(|c| c.kraken().0).collect();
+    let v = get_json(&format!("https://api.kraken.com/0/public/Ticker?pair={}", pairs.join(",")), None).await?;
     if let Some(errs) = v["error"].as_array().filter(|e| !e.is_empty()) {
         return Err(format!("kraken: {errs:?}"));
     }
     let result = v["result"].as_object().ok_or("kraken: no result")?;
-    // Kraken answers under its internal names (XXMRZUSD, XXBTZUSD); match loosely.
-    let last = |asset: &str| {
-        result
-            .iter()
-            .find(|(k, _)| k.contains(asset) && k.ends_with("USD"))
-            .and_then(|(_, t)| num(&t["c"][0]))
-    };
-    Ok((last("XMR").ok_or("kraken: no XMR")?, last("XBT").ok_or("kraken: no BTC")?))
+    Ok(Coin::ALL
+        .into_iter()
+        .filter_map(|c| {
+            let (req, key) = c.kraken();
+            let ticker = result.get(key).or_else(|| result.get(req))?;
+            num(&ticker["c"][0]).map(|p| (c, p))
+        })
+        .collect())
 }
 
-async fn from_pyth(key: &str) -> Result<(f64, f64), String> {
-    let url = format!(
-        "https://pyth.dourolabs.app/hermes/v2/updates/price/latest?ids%5B%5D={PYTH_XMR_USD}&ids%5B%5D={PYTH_BTC_USD}&parsed=true"
-    );
+async fn from_pyth(key: &str, want: &[Coin]) -> Result<Prices, String> {
+    let ids: Vec<(Coin, &str)> = want.iter().filter_map(|c| c.pyth_id().map(|id| (*c, id))).collect();
+    if ids.is_empty() {
+        return Ok(Prices::new());
+    }
+    let query: Vec<String> = ids.iter().map(|(_, id)| format!("ids%5B%5D={id}")).collect();
+    let url = format!("https://pyth.dourolabs.app/hermes/v2/updates/price/latest?{}&parsed=true", query.join("&"));
     let v = get_json(&url, Some(key)).await?;
     let feeds = v["parsed"].as_array().ok_or("pyth: no parsed")?;
-    let price = |id: &str| {
-        let id = id.trim_start_matches("0x");
-        feeds.iter().find(|f| f["id"].as_str().map(|s| s.trim_start_matches("0x")) == Some(id)).and_then(|f| {
+    Ok(ids
+        .into_iter()
+        .filter_map(|(coin, id)| {
+            let id = id.trim_start_matches("0x");
+            let f = feeds.iter().find(|f| f["id"].as_str().map(|s| s.trim_start_matches("0x")) == Some(id))?;
             let p = num(&f["price"]["price"])?;
             let expo = f["price"]["expo"].as_i64()?;
-            Some(p * 10f64.powi(expo as i32))
+            Some((coin, p * 10f64.powi(expo as i32)))
         })
-    };
-    Ok((price(PYTH_XMR_USD).ok_or("pyth: no XMR")?, price(PYTH_BTC_USD).ok_or("pyth: no BTC")?))
+        .collect())
 }
 
-async fn from_coingecko() -> Result<(f64, f64), String> {
-    let v = get_json("https://api.coingecko.com/api/v3/simple/price?ids=monero,bitcoin&vs_currencies=usd", None).await?;
-    Ok((
-        num(&v["monero"]["usd"]).ok_or("coingecko: no XMR")?,
-        num(&v["bitcoin"]["usd"]).ok_or("coingecko: no BTC")?,
-    ))
+async fn from_coingecko(want: &[Coin]) -> Result<Prices, String> {
+    let ids: Vec<&str> = want.iter().map(|c| c.coingecko_id()).collect();
+    let url = format!("https://api.coingecko.com/api/v3/simple/price?ids={}&vs_currencies=usd", ids.join(","));
+    let v = get_json(&url, None).await?;
+    Ok(want.iter().filter_map(|c| num(&v[c.coingecko_id()]["usd"]).map(|p| (*c, p))).collect())
 }
 
-/// Current XMR and BTC prices in USD, from the first source that answers.
+/// USD prices for every coin. Kraken first; coins it didn't answer for are filled from
+/// Pyth (if keyed), then CoinGecko.
 pub async fn crypto() -> Result<Crypto, String> {
     let mut c = cache().lock().await;
     if let Some(hit) = c.crypto.as_ref().filter(|x| x.fetched.elapsed() < CRYPTO_TTL) {
         return Ok(hit.clone());
     }
 
+    let mut usd = Prices::new();
+    let mut sources: Vec<&str> = Vec::new();
     let mut errors = Vec::new();
-    let mut fresh: Option<Crypto> = None;
+    let missing = |usd: &Prices| Coin::ALL.into_iter().filter(|c| !usd.contains_key(c)).collect::<Vec<_>>();
 
     match from_kraken().await {
-        Ok((xmr_usd, btc_usd)) => fresh = Some(Crypto { xmr_usd, btc_usd, source: "Kraken", fetched: Instant::now() }),
+        Ok(p) if !p.is_empty() => {
+            usd.extend(p);
+            sources.push("Kraken");
+        }
+        Ok(_) => errors.push("kraken: empty".to_string()),
         Err(e) => errors.push(e),
     }
-    if fresh.is_none() {
-        if let Some(key) = std::env::var("PYTH_API_KEY").ok().filter(|k| !k.is_empty()) {
-            match from_pyth(&key).await {
-                Ok((xmr_usd, btc_usd)) => fresh = Some(Crypto { xmr_usd, btc_usd, source: "Pyth", fetched: Instant::now() }),
+    if let Some(key) = std::env::var("PYTH_API_KEY").ok().filter(|k| !k.is_empty()) {
+        let want = missing(&usd);
+        if want.iter().any(|c| c.pyth_id().is_some()) {
+            match from_pyth(&key, &want).await {
+                Ok(p) if !p.is_empty() => {
+                    usd.extend(p);
+                    sources.push("Pyth");
+                }
+                Ok(_) => {}
                 Err(e) => errors.push(e),
             }
         }
     }
-    if fresh.is_none() {
-        match from_coingecko().await {
-            Ok((xmr_usd, btc_usd)) => fresh = Some(Crypto { xmr_usd, btc_usd, source: "CoinGecko", fetched: Instant::now() }),
+    let want = missing(&usd);
+    if !want.is_empty() {
+        match from_coingecko(&want).await {
+            Ok(p) if !p.is_empty() => {
+                usd.extend(p);
+                sources.push("CoinGecko");
+            }
+            Ok(_) => errors.push("coingecko: empty".to_string()),
             Err(e) => errors.push(e),
         }
     }
-
-    if let Some(f) = fresh {
-        c.crypto = Some(f.clone());
-        return Ok(f);
+    if !errors.is_empty() {
+        eprintln!("price sources: {}", errors.join(" | "));
     }
-    eprintln!("price sources failed: {}", errors.join(" | "));
+
+    if !usd.is_empty() {
+        let fresh = Crypto { usd, source: sources.join("+"), fetched: Instant::now() };
+        c.crypto = Some(fresh.clone());
+        return Ok(fresh);
+    }
     match c.crypto.as_ref().filter(|x| x.fetched.elapsed() < CRYPTO_STALE_MAX) {
         Some(stale) => Ok(stale.clone()),
         None => Err("couldn't reach any price source right now, try again in a minute".to_string()),

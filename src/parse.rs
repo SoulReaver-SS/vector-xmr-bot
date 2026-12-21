@@ -3,12 +3,19 @@
 //! Accepts things like `$300 to xmr`, `300usd xmr`, `2.5 xmr in eur`, `1k ₺ -> xmr`,
 //! `0.01 btc to xmr`, `50k sats`, `$300 xmr +3%`, `$300 to xmr w/ 3 markup`.
 
+pub use crate::coins::Coin;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unit {
-    Xmr,
-    Btc,
+    Coin(Coin),
+    /// 1e-8 BTC.
     Sats,
     Fiat(Fiat),
+}
+
+impl Unit {
+    pub const XMR: Unit = Unit::Coin(Coin::Xmr);
+    pub const BTC: Unit = Unit::Coin(Coin::Btc);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,8 +67,7 @@ impl Unit {
 
     pub fn code(self) -> &'static str {
         match self {
-            Unit::Xmr => "XMR",
-            Unit::Btc => "BTC",
+            Unit::Coin(c) => c.code(),
             Unit::Sats => "sats",
             Unit::Fiat(f) => f.code(),
         }
@@ -79,23 +85,28 @@ pub struct Query {
 
 pub const USAGE: &str = "usage: /convert <amount> <unit> [to <unit>] [+N%]\n\
 e.g. /convert $300 to xmr · /convert 2.5 xmr in eur · /convert 0.01 btc xmr · /convert $300 xmr +3%\n\
-units: xmr btc sats usd eur gbp try jpy cad aud chf (or $ € £ ₺ ¥ ɱ ₿)\n\
+coins: xmr btc eth bnb xrp sol trx hype zec doge ltc (+ sats)\n\
+fiat: usd eur gbp try jpy cad aud chf (or $ € £ ₺ ¥ ɱ ₿ Ξ Ł)\n\
 markup: +3%, +3, or in words: w/ 3 markup · /markup 3 saves a default; +0% skips it once";
 
-const SYMBOLS: [(char, Unit); 7] = [
+const SYMBOLS: [(char, Unit); 9] = [
     ('$', Unit::Fiat(Fiat::Usd)),
     ('€', Unit::Fiat(Fiat::Eur)),
     ('£', Unit::Fiat(Fiat::Gbp)),
     ('₺', Unit::Fiat(Fiat::Try)),
     ('¥', Unit::Fiat(Fiat::Jpy)),
-    ('ɱ', Unit::Xmr),
-    ('₿', Unit::Btc),
+    ('ɱ', Unit::XMR),
+    ('₿', Unit::BTC),
+    // Input is lowercased first, so Ξ / Ł arrive as ξ / ł.
+    ('ξ', Unit::Coin(Coin::Eth)),
+    ('ł', Unit::Coin(Coin::Ltc)),
 ];
 
 fn unit_alias(word: &str) -> Option<Unit> {
+    if let Some(c) = Coin::from_word(word) {
+        return Some(Unit::Coin(c));
+    }
     Some(match word {
-        "xmr" | "monero" | "moneroj" => Unit::Xmr,
-        "btc" | "xbt" | "bitcoin" | "bitcoins" => Unit::Btc,
         "sat" | "sats" | "satoshi" | "satoshis" => Unit::Sats,
         "usd" | "dollar" | "dollars" | "bucks" | "usdt" | "usdc" => Unit::Fiat(Fiat::Usd),
         "eur" | "euro" | "euros" => Unit::Fiat(Fiat::Eur),
@@ -268,7 +279,7 @@ pub fn parse(input: &str) -> Result<Query, String> {
     let to = match to {
         Some(t) => t,
         None if from.is_crypto() => Unit::Fiat(Fiat::Usd),
-        None => Unit::Xmr,
+        None => Unit::XMR,
     };
 
     if from == to {
@@ -296,24 +307,30 @@ mod tests {
     #[test]
     fn accepted_forms() {
         let cases: &[(&str, f64, Unit, Unit)] = &[
-            ("$300 to xmr", 300.0, USD, Unit::Xmr),
-            ("300 usd xmr", 300.0, USD, Unit::Xmr),
-            ("300$ -> xmr", 300.0, USD, Unit::Xmr),
-            ("300usd to xmr", 300.0, USD, Unit::Xmr),
-            ("300 USD → XMR", 300.0, USD, Unit::Xmr),
-            ("2.5 xmr", 2.5, Unit::Xmr, USD),
-            ("2.5xmr in eur", 2.5, Unit::Xmr, EUR),
-            ("1k ₺ to xmr", 1000.0, TRY, Unit::Xmr),
-            ("1000 lira", 1000.0, TRY, Unit::Xmr),
-            ("0.01 btc to xmr", 0.01, Unit::Btc, Unit::Xmr),
-            ("1,250.50 usd to xmr", 1250.5, USD, Unit::Xmr),
-            ("€50", 50.0, EUR, Unit::Xmr),
-            ("xmr 3", 3.0, Unit::Xmr, USD),
+            ("$300 to xmr", 300.0, USD, Unit::XMR),
+            ("300 usd xmr", 300.0, USD, Unit::XMR),
+            ("300$ -> xmr", 300.0, USD, Unit::XMR),
+            ("300usd to xmr", 300.0, USD, Unit::XMR),
+            ("300 USD → XMR", 300.0, USD, Unit::XMR),
+            ("2.5 xmr", 2.5, Unit::XMR, USD),
+            ("2.5xmr in eur", 2.5, Unit::XMR, EUR),
+            ("1k ₺ to xmr", 1000.0, TRY, Unit::XMR),
+            ("1000 lira", 1000.0, TRY, Unit::XMR),
+            ("0.01 btc to xmr", 0.01, Unit::BTC, Unit::XMR),
+            ("1,250.50 usd to xmr", 1250.5, USD, Unit::XMR),
+            ("€50", 50.0, EUR, Unit::XMR),
+            ("xmr 3", 3.0, Unit::XMR, USD),
             ("50k sats", 50_000.0, Unit::Sats, USD),
-            ("1 btc sats", 1.0, Unit::Btc, Unit::Sats),
-            ("ɱ1.5 = $", 1.5, Unit::Xmr, USD),
-            ("c$100 to xmr", 100.0, Unit::Fiat(Fiat::Cad), Unit::Xmr),
-            ("2 monero in dollars", 2.0, Unit::Xmr, USD),
+            ("1 btc sats", 1.0, Unit::BTC, Unit::Sats),
+            ("ɱ1.5 = $", 1.5, Unit::XMR, USD),
+            ("c$100 to xmr", 100.0, Unit::Fiat(Fiat::Cad), Unit::XMR),
+            ("2 monero in dollars", 2.0, Unit::XMR, USD),
+            ("3 sol to xmr", 3.0, Unit::Coin(Coin::Sol), Unit::XMR),
+            ("1 zcash in lira", 1.0, Unit::Coin(Coin::Zec), TRY),
+            ("Ξ2 to btc", 2.0, Unit::Coin(Coin::Eth), Unit::BTC),
+            ("1k doge", 1000.0, Unit::Coin(Coin::Doge), USD),
+            ("$50 to ltc w/ 2 markup", 50.0, USD, Unit::Coin(Coin::Ltc)),
+            ("10 HYPE xmr", 10.0, Unit::Coin(Coin::Hype), Unit::XMR),
         ];
         for (input, amount, from, to) in cases {
             let got = q(input);
@@ -351,14 +368,14 @@ mod tests {
             assert!(got.amount > 0.0 && got.amount != *pct, "{input}: amount {}", got.amount);
         }
         let got = q("$300 to xmr w/ 3 markup");
-        assert_eq!((got.amount, got.from, got.to), (300.0, USD, Unit::Xmr));
+        assert_eq!((got.amount, got.from, got.to), (300.0, USD, Unit::XMR));
         assert!(parse("$300 to xmr w/ markup").is_err());
         assert!(parse("$300 xmr +3% w/ 2 markup").is_err());
     }
 
     #[test]
     fn rejected_forms() {
-        for bad in ["", "300", "usd", "$300 to eur", "300 xmr to xmr", "300 doge", "$300 to", "1 2 xmr", "-5 xmr", "0 xmr"] {
+        for bad in ["", "300", "usd", "$300 to eur", "300 xmr to xmr", "300 pepe", "$300 to", "1 2 xmr", "-5 xmr", "0 xmr"] {
             assert!(parse(bad).is_err(), "{bad:?} should fail");
         }
     }

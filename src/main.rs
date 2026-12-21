@@ -1,4 +1,4 @@
-//! vector-xmr-bot: XMR/BTC price and conversion slash commands for Vector.
+//! vector-xmr-bot: XMR (and top coins) price and conversion slash commands for Vector.
 //!
 //!   /convert $300 to xmr     /convert 2.5 xmr in eur     /convert $300 to xmr w/ 3 markup
 //!   /xmr                     /xmr 300
@@ -12,6 +12,7 @@
 //!   USE_TOR=1         route everything over embedded Tor (needs the `tor` build feature)
 //!   PYTH_API_KEY      optional; adds Pyth as a second price source
 
+mod coins;
 mod convert;
 mod parse;
 mod prefs;
@@ -20,7 +21,7 @@ mod price;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use parse::{Fiat, Query, Unit};
+use parse::{Coin, Fiat, Query, Unit};
 use vector_sdk::VectorBot;
 
 const ABOUT: &str = "XMR & BTC prices and conversions. Type / for commands. \
@@ -73,7 +74,7 @@ async fn main() -> vector_sdk::Result<()> {
         });
     }
 
-    bot.command("convert", "Convert between XMR, BTC and fiat")
+    bot.command("convert", "Convert between XMR, BTC, other top coins and fiat")
         .string("query", "e.g. $300 to xmr · 2.5 xmr in eur · 0.01 btc xmr · $300 to xmr w/ 3 markup", true)
         .run(|ctx| async move {
             let input = ctx.str("query").unwrap_or_default().to_string();
@@ -92,7 +93,7 @@ async fn main() -> vector_sdk::Result<()> {
         .run(|ctx| async move {
             let text = match ctx.number("amount") {
                 Some(a) if a > 0.0 && a.is_finite() => {
-                    let mut q = Query { amount: a, from: Unit::Fiat(Fiat::Usd), to: Unit::Xmr, premium_pct: None };
+                    let mut q = Query { amount: a, from: Unit::Fiat(Fiat::Usd), to: Unit::XMR, premium_pct: None };
                     let from_default = apply_default_markup(&mut q, ctx.msg.author()).await;
                     answer(&q, from_default).await.unwrap_or_else(|e| format!("⚠️ {e}"))
                 }
@@ -191,7 +192,7 @@ async fn answer(q: &Query, default_markup: bool) -> Result<String, String> {
     };
     let fiat_per_usd = fx.as_ref().map(|f| &f.per_usd).unwrap_or(&usd_only);
 
-    let rates = convert::Rates { xmr_usd: crypto.xmr_usd, btc_usd: crypto.btc_usd, fiat_per_usd };
+    let rates = convert::Rates { coin_usd: &crypto.usd, fiat_per_usd };
     let out = convert::compute(q, &rates)?;
 
     let mut text = format!("{} = {}", convert::amount(q.amount, q.from), convert::amount(out.market, q.to));
@@ -202,9 +203,22 @@ async fn answer(q: &Query, default_markup: bool) -> Result<String, String> {
         }
     }
 
-    // Rate line: the crypto in the pair, in USD, plus the fiat cross if one was used.
-    let (coin, usd) = if q.from == Unit::Xmr || q.to == Unit::Xmr { ("XMR", crypto.xmr_usd) } else { ("BTC", crypto.btc_usd) };
-    text.push_str(&format!("\n1 {coin} = ${} · {} · {}", convert::group(usd, 2), crypto.source, age(crypto.fetched.elapsed())));
+    // Rate line for every coin in the pair (XMR first), in USD.
+    let mut coins: Vec<Coin> = [q.from, q.to]
+        .into_iter()
+        .filter_map(|u| match u {
+            Unit::Coin(c) => Some(c),
+            Unit::Sats => Some(Coin::Btc),
+            Unit::Fiat(_) => None,
+        })
+        .collect();
+    coins.sort_by_key(|c| *c != Coin::Xmr);
+    coins.dedup();
+    let rate_parts: Vec<String> = coins
+        .iter()
+        .filter_map(|c| crypto.usd.get(c).map(|p| format!("1 {} = ${}", c.code(), usd_price(*p))))
+        .collect();
+    text.push_str(&format!("\n{} · {} · {}", rate_parts.join(" · "), crypto.source, age(crypto.fetched.elapsed())));
     if let (Some(f), Some(fx)) = (non_usd_fiat, fx.as_ref()) {
         if let Some(r) = fx.per_usd.get(&f) {
             text.push_str(&format!("\nUSD/{} {} (ECB {})", f.code(), convert::group(*r, 4), fx.date));
@@ -213,12 +227,18 @@ async fn answer(q: &Query, default_markup: bool) -> Result<String, String> {
     Ok(text)
 }
 
+/// USD price with enough decimals for cheap coins: $368.76, $0.7654, $0.04806.
+fn usd_price(p: f64) -> String {
+    let decimals = if p >= 1.0 { 2 } else if p >= 0.01 { 4 } else { 6 };
+    convert::group(p, decimals)
+}
+
 async fn price_line() -> Result<String, String> {
     let c = price::crypto().await?;
     Ok(format!(
         "1 XMR = ${} · 1 BTC = ${}\n{} · {}",
-        convert::group(c.xmr_usd, 2),
-        convert::group(c.btc_usd, 0),
+        c.usd.get(&Coin::Xmr).map(|p| usd_price(*p)).unwrap_or_else(|| "?".into()),
+        c.usd.get(&Coin::Btc).map(|p| convert::group(*p, 0)).unwrap_or_else(|| "?".into()),
         c.source,
         age(c.fetched.elapsed())
     ))
