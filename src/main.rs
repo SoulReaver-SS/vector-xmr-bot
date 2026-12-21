@@ -129,8 +129,22 @@ async fn main() -> vector_sdk::Result<()> {
         });
 
     println!("── listening");
-    let listen = bot.on_message(|_bot, _msg| async move {
-        // Commands are consumed before this; ordinary chat is ignored on purpose.
+    bot.command("help", "What this bot does and its commands").run(|ctx| async move {
+        let _ = ctx.reply(HELP).await;
+    });
+
+    // Commands are consumed before this. Anything else in a DM gets the intro, so people
+    // know it's a command bot and not a chatbot. In Communities ordinary chat is ignored,
+    // or the bot would answer every message in the room.
+    let listen = bot.on_message(|_bot, msg| async move {
+        if msg.is_mine() || msg.is_group {
+            return;
+        }
+        // One intro per chat per minute, so another bot can't ping-pong with it.
+        if !intro_due(&msg.chat_id).await {
+            return;
+        }
+        let _ = msg.reply(HELP).await;
     });
 
     #[cfg(unix)]
@@ -152,6 +166,36 @@ async fn main() -> vector_sdk::Result<()> {
     }
     bot.logout().await;
     Ok(())
+}
+
+const HELP: &str = "Hi, I'm a price bot for XMR and other top coins. I'm not an AI chatbot: \
+I only answer the commands below, so free text won't get a conversation going.
+
+/convert <amount> <unit> [to <unit>] [markup]
+  /convert $300 to xmr
+  /convert 2.5 xmr in eur
+  /convert 0.01 btc to xmr
+  /convert $300 to xmr w/ 3 markup   (or +3%)
+/xmr [usd amount]   XMR and BTC price, or USD → XMR
+/markup [percent]   save a default markup for your conversions (0 clears)
+/help               this message
+
+Coins: XMR BTC ETH BNB XRP SOL TRX HYPE ZEC DOGE LTC, sats
+Fiat: USD EUR GBP TRY JPY CAD AUD CHF
+Prices: Kraken, CoinGecko fallback; fiat via ECB. Not financial advice.";
+
+async fn intro_due(chat_id: &str) -> bool {
+    static LAST: std::sync::OnceLock<tokio::sync::Mutex<HashMap<String, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    let mut last = LAST.get_or_init(|| tokio::sync::Mutex::new(HashMap::new())).lock().await;
+    let now = std::time::Instant::now();
+    match last.get(chat_id) {
+        Some(t) if now.duration_since(*t) < Duration::from_secs(60) => false,
+        _ => {
+            last.insert(chat_id.to_string(), now);
+            true
+        }
+    }
 }
 
 fn age(d: Duration) -> String {

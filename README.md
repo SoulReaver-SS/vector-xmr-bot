@@ -11,6 +11,10 @@ XMR (plus top coins) price and conversion bot for [Vector](https://vectorapp.io)
 | `/xmr` | XMR and BTC price |
 | `/xmr 300` | 300 USD → XMR |
 | `/markup 3` | Save your default markup (+3%). `/markup` shows it, `/markup 0` clears it |
+| `/help` | What the bot is and its commands |
+
+Any other message in a DM gets the same intro: it says the bot isn't an AI chatbot and lists
+the commands (at most once a minute per chat). In Communities, ordinary chat is ignored.
 
 `/convert` accepts: `$300 to xmr`, `300usd xmr`, `300$ -> xmr`, `2.5 xmr in eur`,
 `1k ₺ to xmr`, `0.01 btc to xmr`, `50k sats`, `1 btc to sats`, `1,250.50 usd to xmr`,
