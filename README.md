@@ -32,6 +32,15 @@ Markup marks up XMR's price (in pairs w/o XMR, the coin being bought, or sold fo
 gets more. A saved default applies whenever a `/convert` or `/xmr` has no `+N%`;
 `+0%` skips it for one query. Defaults are stored per npub in `$VECTOR_DATA_DIR/markups.json`.
 
+## Privacy
+
+- **DMs aren't kept.** The Vector SDK stores every DM in the bot's database by default, so
+  after each reply the bot deletes its own copy of the incoming DM (the sender's app keeps theirs).
+- **Replies expire after 30 days** (NIP-40 expiry), so Vector removes them on both sides and
+  they don't pile up in the bot's database either.
+- `/markup` / `/discount` store the user's npub with that one setting until `/markup 0`.
+- In Communities the bot sees channel messages like any member; those aren't deleted by it.
+
 ## Usage stats
 
 The bot counts how often each command runs, per UTC day, split by DM vs Community, in

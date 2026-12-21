@@ -23,11 +23,11 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use parse::{Coin, Fiat, Query, Unit};
-use vector_sdk::{PostOptions, VectorBot};
+use vector_sdk::{IncomingMessage, PostOptions, VectorBot};
 
 const ABOUT: &str = "XMR & top coin prices and conversions. Type / for commands. \
 Prices: Kraken (CoinGecko fallback), fiat via ECB rates. Not financial advice. \
-Keeps anonymous usage counts to improve the bot (no npubs, messages or amounts). \
+Doesn't keep your DMs; replies delete themselves after 30 days. Keeps anonymous usage counts to improve the bot. \
 Alpha: questions, comments or recommendations? Contact SoulReaver: npub1nu78yt3grwq7jdp0twz56ral4ez6s2xx9zt96yjz8p89grvmzu5sdwndfa";
 
 #[tokio::main]
@@ -92,7 +92,7 @@ async fn main() -> vector_sdk::Result<()> {
                     e
                 }
             };
-            let _ = ctx.reply(text).await;
+            respond(&ctx.msg, &text).await;
         });
 
     bot.command("xmr", "XMR price, or convert a USD amount to XMR")
@@ -108,7 +108,7 @@ async fn main() -> vector_sdk::Result<()> {
                 Some(_) => "amount must be above 0".to_string(),
                 None => price_line().await.unwrap_or_else(|e| format!("⚠️ {e}")),
             };
-            let _ = ctx.reply(text).await;
+            respond(&ctx.msg, &text).await;
         });
 
     bot.command("markup", "Save your default markup %, shown on every conversion")
@@ -116,7 +116,7 @@ async fn main() -> vector_sdk::Result<()> {
         .run(|ctx| async move {
             stats::hit("markup", ctx.msg.is_group).await;
             let text = default_markup_command(ctx.msg.author(), ctx.number("percent"), false).await;
-            let _ = ctx.reply(text).await;
+            respond(&ctx.msg, &text).await;
         });
 
     bot.command("discount", "Save your default discount %, shown on every conversion")
@@ -124,13 +124,13 @@ async fn main() -> vector_sdk::Result<()> {
         .run(|ctx| async move {
             stats::hit("discount", ctx.msg.is_group).await;
             let text = default_markup_command(ctx.msg.author(), ctx.number("percent"), true).await;
-            let _ = ctx.reply(text).await;
+            respond(&ctx.msg, &text).await;
         });
 
     bot.command("clear", "Wipe our DM from the bot and remove its replies from your app (DMs only)").run(|ctx| async move {
         stats::hit("clear", ctx.msg.is_group).await;
         if ctx.msg.is_group {
-            let _ = ctx.reply("/clear only works in a DM with me. I can't wipe a Community channel.").await;
+            respond(&ctx.msg, "/clear only works in a DM with me. I can't wipe a Community channel.").await;
             return;
         }
         let channel = ctx.msg.channel();
@@ -199,7 +199,7 @@ async fn main() -> vector_sdk::Result<()> {
 
     bot.command("help", "What this bot does and its commands").run(|ctx| async move {
         stats::hit("help", ctx.msg.is_group).await;
-        let _ = ctx.reply(HELP).await;
+        respond(&ctx.msg, HELP).await;
     });
 
     println!("── listening");
@@ -215,7 +215,7 @@ async fn main() -> vector_sdk::Result<()> {
             return;
         }
         stats::hit("intro", false).await;
-        let _ = msg.reply(HELP).await;
+        respond(&msg, HELP).await;
     });
 
     #[cfg(unix)]
@@ -281,7 +281,7 @@ with +3%: 0.789821 XMR
 **Symbols:** $ € £ ₺ ¥ ɱ ₿ Ξ Ł
 Prices: Kraken, CoinGecko fallback; fiat via ECB. Not financial advice.
 
-**Privacy:** to improve the bot, it keeps anonymous usage counts: which command ran, per day, DM or Community. No npubs, messages or amounts are stored with them. If you save a default with /markup or /discount, your npub is stored with that one setting so it can apply to you; `/markup 0` deletes it.
+**Privacy:** I don't keep what you DM me: your message is deleted from my side right after I reply, and my replies delete themselves after 30 days (on both sides, in Vector). To improve the bot I keep anonymous usage counts: which command ran, per day, DM or Community, with no npubs, messages or amounts. If you save a default with /markup or /discount, your npub is stored with that one setting so it can apply to you; `/markup 0` deletes it.
 
 This bot is in **alpha**. Questions, comments or recommendations? Contact SoulReaver:
 npub1nu78yt3grwq7jdp0twz56ral4ez6s2xx9zt96yjz8p89grvmzu5sdwndfa"#;
@@ -320,6 +320,24 @@ async fn send_hide(recipient_npub: &str, rumor_hex: &str) -> Result<(), String> 
     vector_sdk::vector_core::inbox_relays::send_gift_wrap(&client, &recipient, rumor, [Tag::expiration(expires)])
         .await
         .map(|_| ())
+}
+
+/// How long the bot's replies live. Vector removes an expired message on both sides.
+const REPLY_TTL_SECS: u64 = 30 * 24 * 3600;
+
+/// Reply to `msg` as a threaded reply that deletes itself after 30 days. In a DM, the bot
+/// then forgets the incoming message: its own copy is deleted (the sender's app keeps theirs),
+/// so it doesn't keep what people send it.
+async fn respond(msg: &IncomingMessage, text: &str) {
+    let opts = PostOptions::default().reply_to(msg.message.id.clone()).expires_in(REPLY_TTL_SECS);
+    if let Err(e) = msg.channel().post(text, opts).await {
+        eprintln!("── reply failed: {e}");
+    }
+    if !msg.is_group {
+        if let Err(e) = vector_sdk::VectorCore.delete_dm(&msg.message.id).await {
+            eprintln!("── couldn't forget an incoming DM: {e}");
+        }
+    }
 }
 
 fn age(d: Duration) -> String {
