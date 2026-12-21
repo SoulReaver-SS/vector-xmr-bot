@@ -17,6 +17,7 @@ mod convert;
 mod parse;
 mod prefs;
 mod price;
+mod stats;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -26,6 +27,7 @@ use vector_sdk::VectorBot;
 
 const ABOUT: &str = "XMR & top coin prices and conversions. Type / for commands. \
 Prices: Kraken (CoinGecko fallback), fiat via ECB rates. Not financial advice. \
+Keeps anonymous usage counts to improve the bot (no npubs, messages or amounts). \
 Alpha: questions, comments or recommendations? Contact SoulReaver: npub1nu78yt3grwq7jdp0twz56ral4ez6s2xx9zt96yjz8p89grvmzu5sdwndfa";
 
 #[tokio::main]
@@ -81,10 +83,14 @@ async fn main() -> vector_sdk::Result<()> {
             let input = ctx.str("query").unwrap_or_default().to_string();
             let text = match parse::parse(&input) {
                 Ok(mut q) => {
+                    stats::hit("convert", ctx.msg.is_group).await;
                     let from_default = apply_default_markup(&mut q, ctx.msg.author()).await;
                     answer(&q, from_default).await.unwrap_or_else(|e| format!("⚠️ {e}"))
                 }
-                Err(e) => e,
+                Err(e) => {
+                    stats::hit("convert_error", ctx.msg.is_group).await;
+                    e
+                }
             };
             let _ = ctx.reply(text).await;
         });
@@ -92,6 +98,7 @@ async fn main() -> vector_sdk::Result<()> {
     bot.command("xmr", "XMR price, or convert a USD amount to XMR")
         .number("amount", "USD amount (leave blank for the price)", false)
         .run(|ctx| async move {
+            stats::hit("xmr", ctx.msg.is_group).await;
             let text = match ctx.number("amount") {
                 Some(a) if a > 0.0 && a.is_finite() => {
                     let mut q = Query { amount: a, from: Unit::Fiat(Fiat::Usd), to: Unit::XMR, premium_pct: None };
@@ -104,36 +111,28 @@ async fn main() -> vector_sdk::Result<()> {
             let _ = ctx.reply(text).await;
         });
 
-    bot.command("markup", "Set your default markup %, used when a /convert has no +N%")
-        .number("percent", "e.g. 3 for +3%, -2 for a markdown, 0 to clear, blank to show", false)
+    bot.command("markup", "Save your default markup %, shown on every conversion")
+        .number("percent", "e.g. 3 for +3%, 0 to clear, blank to show", false)
         .run(|ctx| async move {
-            let Some(npub) = ctx.msg.author() else {
-                let _ = ctx.reply("couldn't tell who you are, try again").await;
-                return;
-            };
-            let text = match ctx.number("percent") {
-                None => match prefs::get(&npub).await {
-                    Some(p) => format!("your default markup is {p:+}%\n/markup 0 clears it · add +0% to a /convert to skip it once"),
-                    None => "no default markup set. /markup 3 sets +3%".to_string(),
-                },
-                Some(p) if !p.is_finite() || p.abs() >= 100.0 => "markup must be between -99 and 99".to_string(),
-                Some(p) if p == 0.0 => match prefs::set(&npub, None).await {
-                    Ok(()) => "default markup cleared".to_string(),
-                    Err(e) => format!("⚠️ {e}"),
-                },
-                Some(p) => match prefs::set(&npub, Some(p)).await {
-                    Ok(()) => format!("saved: your conversions now show a {p:+}% line too\n/markup 0 clears it · add +0% to a /convert to skip it once"),
-                    Err(e) => format!("⚠️ {e}"),
-                },
-            };
+            stats::hit("markup", ctx.msg.is_group).await;
+            let text = default_markup_command(ctx.msg.author(), ctx.number("percent"), false).await;
             let _ = ctx.reply(text).await;
         });
 
-    println!("── listening");
+    bot.command("discount", "Save your default discount %, shown on every conversion")
+        .number("percent", "e.g. 2 for a 2% discount, 0 to clear, blank to show", false)
+        .run(|ctx| async move {
+            stats::hit("discount", ctx.msg.is_group).await;
+            let text = default_markup_command(ctx.msg.author(), ctx.number("percent"), true).await;
+            let _ = ctx.reply(text).await;
+        });
+
     bot.command("help", "What this bot does and its commands").run(|ctx| async move {
+        stats::hit("help", ctx.msg.is_group).await;
         let _ = ctx.reply(HELP).await;
     });
 
+    println!("── listening");
     // Commands are consumed before this. Anything else in a DM gets the intro, so people
     // know it's a command bot and not a chatbot. In Communities ordinary chat is ignored,
     // or the bot would answer every message in the room.
@@ -145,6 +144,7 @@ async fn main() -> vector_sdk::Result<()> {
         if !intro_due(&msg.chat_id).await {
             return;
         }
+        stats::hit("intro", false).await;
         let _ = msg.reply(HELP).await;
     });
 
@@ -169,52 +169,49 @@ async fn main() -> vector_sdk::Result<()> {
     Ok(())
 }
 
-const HELP: &str = "Hi, I'm a price bot for Monero and other top coins. I'm not an AI chatbot: \
-I only understand the commands below, so free text won't start a conversation.
+const HELP: &str = r#"Hi, I'm a price bot for Monero and other top coins. I'm **not an AI chatbot**: I only understand the commands below, so free text won't start a conversation.
 
-/convert: convert between coins and money
-  /convert $300 to xmr  → how much XMR $300 buys
-  /convert 2.5 xmr in eur  → 2.5 XMR in euros
-  /convert 0.01 btc to xmr  → BTC to XMR
-  /convert 1 sol  → price of 1 SOL in USD
-  /convert $300 to xmr w/ 3 markup  → also shows the amount after a 3% markup (handy for P2P quotes)
+**/convert**: convert between coins and money
+- `/convert $300 to xmr` → how much XMR $300 buys
+- `/convert 2.5 xmr in eur` → 2.5 XMR in euros
+- `/convert 0.01 btc to xmr` → BTC to XMR
+- `/convert 1 sol` → price of 1 SOL in USD
+- `/convert $300 to xmr w/ 3 markup` → also shows the amount after a 3% markup (handy for P2P quotes)
 
-  Short forms work too. These all mean the same:
-  /convert 300usd xmr
-  /convert 300 usd xmr
-  /convert $300 xmr
-  /convert 300$ -> xmr
-  /convert 300 dollars in xmr
+**Short forms work too.** These all mean the same: `300usd xmr` · `300 usd xmr` · `$300 xmr` · `300$ -> xmr` · `300 dollars in xmr`
+- "to" is optional: `/convert 2.5xmr eur`
+- No target: coins go to USD, money goes to XMR: `/convert 2.5 xmr` · `/convert $300`
+- k = thousand: `/convert 1k lira xmr` · `/convert 50k sats`
+- Markup: `+3%` · `+3` · `w/ 3 markup` · `markup 3` · `3% premium`
+- Discount: `-2%` · `-2` · `w/ 2 discount` · `2% off` · `w/ 2 markdown`
 
-  \"to\" is optional: /convert 2.5xmr eur
-  No target: coins go to USD, money goes to XMR: /convert 2.5 xmr · /convert $300
-  k = thousand: /convert 1k lira xmr · /convert 50k sats
-  Markup, any of these: +3% · +3 · w/ 3 markup · markup 3 · 3% premium
-  Markdown (discount): -2% · -2 · w/ 2 markdown · 2% discount · 2% off
+Example reply:
+```
+$300.00 USD = 0.813515 XMR
+with +3%: 0.789821 XMR
+1 XMR = $368.77 · Kraken · just now
+```
 
-  Example reply:
-  $300.00 USD = 0.813515 XMR
-  with +3%: 0.789821 XMR
-  1 XMR = $368.77 · Kraken · just now
+**/xmr**: XMR and BTC price right now
+- `/xmr 300` → how much XMR $300 buys
 
-/xmr: XMR and BTC price right now
-  /xmr 300  → how much XMR $300 buys
+**/markup** and **/discount**: save your own default, shown on every conversion
+- `/markup 3` → a +3% markup
+- `/discount 2` → a 2% discount instead
+- `/markup` → shows your current setting
+- `/markup 0` → turns it off
 
-/markup: save your own default markup
-  /markup 3  → all your conversions also show a +3% line
-  /markup -2  → a 2% markdown instead
-  /markup  → shows your current markup
-  /markup 0  → turns it off
+**/help**: this message
 
-/help: this message
-
-Coins: XMR BTC ETH BNB XRP SOL TRX HYPE ZEC DOGE LTC, sats
-Fiat: USD EUR GBP TRY JPY CAD AUD CHF
-Symbols work too: $ € £ ₺ ¥ ɱ ₿ Ξ Ł
+**Coins:** XMR BTC ETH BNB XRP SOL TRX HYPE ZEC DOGE LTC, sats
+**Fiat:** USD EUR GBP TRY JPY CAD AUD CHF
+**Symbols:** $ € £ ₺ ¥ ɱ ₿ Ξ Ł
 Prices: Kraken, CoinGecko fallback; fiat via ECB. Not financial advice.
 
-This bot is in alpha. Questions, comments or recommendations? Contact SoulReaver:
-npub1nu78yt3grwq7jdp0twz56ral4ez6s2xx9zt96yjz8p89grvmzu5sdwndfa";
+**Privacy:** to improve the bot, it keeps anonymous usage counts: which command ran, per day, DM or Community. No npubs, messages or amounts are stored with them. If you save a default with /markup or /discount, your npub is stored with that one setting so it can apply to you; `/markup 0` deletes it.
+
+This bot is in **alpha**. Questions, comments or recommendations? Contact SoulReaver:
+npub1nu78yt3grwq7jdp0twz56ral4ez6s2xx9zt96yjz8p89grvmzu5sdwndfa"#;
 
 async fn intro_due(chat_id: &str) -> bool {
     static LAST: std::sync::OnceLock<tokio::sync::Mutex<HashMap<String, std::time::Instant>>> =
@@ -235,6 +232,36 @@ fn age(d: Duration) -> String {
         0..=1 => "just now".to_string(),
         s @ 2..=119 => format!("{s}s ago"),
         s => format!("{}m ago", s / 60),
+    }
+}
+
+/// `/markup` and `/discount` share one saved value per person: a markup is positive, a
+/// discount negative. `/discount 2` saves -2; `/markup -2` does the same.
+async fn default_markup_command(author: Option<String>, input: Option<f64>, discount: bool) -> String {
+    let Some(npub) = author else {
+        return "couldn't tell who you are, try again".to_string();
+    };
+    let describe = |p: f64| if p < 0.0 { format!("a {}% discount", -p) } else { format!("a +{p}% markup") };
+    match input {
+        None => match prefs::get(&npub).await {
+            Some(p) => format!("your default is {}\n/markup 0 clears it · add +0% to a /convert to skip it once", describe(p)),
+            None => "no default set. /markup 3 saves a +3% markup, /discount 2 a 2% discount".to_string(),
+        },
+        Some(p) if !p.is_finite() || p.abs() >= 100.0 => "must be between 0 and 99".to_string(),
+        Some(p) if p == 0.0 => match prefs::set(&npub, None).await {
+            Ok(()) => "default cleared".to_string(),
+            Err(e) => format!("⚠️ {e}"),
+        },
+        Some(p) => {
+            let value = if discount { -p.abs() } else { p };
+            match prefs::set(&npub, Some(value)).await {
+                Ok(()) => format!(
+                    "saved: your conversions now also show {}\n/markup 0 clears it · add +0% to a /convert to skip it once",
+                    describe(value)
+                ),
+                Err(e) => format!("⚠️ {e}"),
+            }
+        }
     }
 }
 

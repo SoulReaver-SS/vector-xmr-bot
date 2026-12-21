@@ -11,6 +11,7 @@ XMR (plus top coins) price and conversion bot for [Vector](https://vectorapp.io)
 | `/xmr` | XMR and BTC price |
 | `/xmr 300` | 300 USD → XMR |
 | `/markup 3` | Save your default markup (+3%). `/markup` shows it, `/markup 0` clears it |
+| `/discount 2` | Save a default discount (−2%) instead. Shares one setting with `/markup` |
 | `/help` | What the bot is and its commands |
 
 Any other message in a DM gets the same intro: it says the bot isn't an AI chatbot and lists
@@ -29,6 +30,15 @@ percent, so `3` means 3%.
 Markup marks up XMR's price (in pairs w/o XMR, the coin being bought, or sold for fiat): buying XMR gets less, selling
 gets more. A saved default applies whenever a `/convert` or `/xmr` has no `+N%`;
 `+0%` skips it for one query. Defaults are stored per npub in `$VECTOR_DATA_DIR/markups.json`.
+
+## Usage stats
+
+The bot counts how often each command runs, per UTC day, split by DM vs Community, in
+`$VECTOR_DATA_DIR/stats.json`. Only counts: no npubs, chat ids, amounts or query text.
+Keys: `convert`, `convert_error` (input it couldn't parse), `xmr`, `markup`, `discount`,
+`help`, `intro` (the DM intro sent for a non-command message).
+
+**[Pi]** `sudo cat /var/lib/private/vector-xmr-bot/stats.json`
 
 ## Prices
 
