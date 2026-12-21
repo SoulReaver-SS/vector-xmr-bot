@@ -12,7 +12,7 @@ XMR (plus top coins) price and conversion bot for [Vector](https://vectorapp.io)
 | `/xmr 300` | 300 USD → XMR |
 | `/markup 3` | Save your default markup (+3%). `/markup` shows it, `/markup 0` clears it |
 | `/discount 2` | Save a default discount (−2%) instead. Shares one setting with `/markup` |
-| `/clear` | Deletes the whole DM history w/ the bot, both sides (Vector honors it; other Nostr clients may keep their copy). DMs only |
+| `/clear` | Wipes the DM from the bot's side and removes the bot's replies from the user's Vector app (hide request). The user's own messages can only be deleted by the user. DMs only |
 | `/help` | What the bot is and its commands |
 
 Any other message in a DM gets the same intro: it says the bot isn't an AI chatbot and lists

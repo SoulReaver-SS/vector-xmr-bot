@@ -10,6 +10,8 @@ publish = false
 vector_sdk = "0.14"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 serde_json = "1"
+# Same nostr-sdk the Vector SDK uses, for the /clear hide request.
+nostr-sdk = "0.45.6"
 
 [features]
 default = []

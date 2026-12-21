@@ -127,7 +127,7 @@ async fn main() -> vector_sdk::Result<()> {
             let _ = ctx.reply(text).await;
         });
 
-    bot.command("clear", "Delete our whole DM history, on both sides (DMs only)").run(|ctx| async move {
+    bot.command("clear", "Wipe our DM from the bot and remove its replies from your app (DMs only)").run(|ctx| async move {
         stats::hit("clear", ctx.msg.is_group).await;
         if ctx.msg.is_group {
             let _ = ctx.reply("/clear only works in a DM with me. I can't wipe a Community channel.").await;
@@ -143,21 +143,21 @@ async fn main() -> vector_sdk::Result<()> {
         let (mut deleted, mut failed, mut hides) = (0usize, 0usize, 0usize);
         let mut first_err: Option<String> = None;
         for _ in 0..50 {
-            let mut ids: Vec<String> = core.get_messages(&chat_id, 500, 0).await.into_iter().map(|m| m.id).collect();
+            let mut ids: Vec<(String, bool)> =
+                core.get_messages(&chat_id, 500, 0).await.into_iter().map(|m| (m.id, m.mine)).collect();
             if let Some(db_id) = db_chat {
                 match vector_sdk::vector_core::db::events::get_message_views(db_id, 200, 0).await {
-                    Ok(rows) => ids.extend(rows.into_iter().map(|m| m.id)),
+                    Ok(rows) => ids.extend(rows.into_iter().map(|m| (m.id, m.mine))),
                     Err(e) => {
                         first_err.get_or_insert(format!("history read: {e}"));
                     }
                 }
             }
-            ids.retain(|id| !tried.contains(id));
-            ids.dedup();
+            ids.retain(|(id, _)| !tried.contains(id));
             if ids.is_empty() {
                 break;
             }
-            for id in ids {
+            for (id, mine) in ids {
                 if !tried.insert(id.clone()) {
                     continue;
                 }
@@ -166,6 +166,16 @@ async fn main() -> vector_sdk::Result<()> {
                         deleted += 1;
                         if outcome.cooperative_hide_sent {
                             hides += 1;
+                        } else if mine {
+                            // Vector only sends the hide request when it still knows the
+                            // recipient, which it forgets for older messages. We know it: the
+                            // DM's npub. Send the same request so their app drops our reply.
+                            match send_hide(&chat_id, &id).await {
+                                Ok(()) => hides += 1,
+                                Err(e) => {
+                                    first_err.get_or_insert(format!("hide: {e}"));
+                                }
+                            }
                         }
                     }
                     Err(e) => {
@@ -179,7 +189,7 @@ async fn main() -> vector_sdk::Result<()> {
             "── /clear in a DM: {deleted} deleted, {hides} hide requests sent, {failed} failed{}",
             first_err.as_deref().map(|e| format!(" (first error: {e})")).unwrap_or_default()
         );
-        let mut note = format!("🧹 Cleared {deleted} messages from our DM.");
+        let mut note = format!("🧹 Cleared {deleted} messages from my side of our DM, and removed my replies from yours. Your own messages you can delete in Vector.");
         if failed > 0 {
             note.push_str(&format!(" {failed} couldn't be deleted."));
         }
@@ -262,7 +272,7 @@ with +3%: 0.789821 XMR
 - `/markup` → shows your current setting
 - `/markup 0` → turns it off
 
-**/clear**: deletes our whole DM history, on both sides (DMs only). Vector removes it from your app too; other Nostr apps may keep their copy.
+**/clear**: wipes our DM from the bot and removes the bot's replies from your Vector app (DMs only). Your own messages stay on your side, since only you can delete those: do it in Vector.
 
 **/help**: this message
 
@@ -288,6 +298,28 @@ async fn intro_due(chat_id: &str) -> bool {
             true
         }
     }
+}
+
+/// Vector's DM hide request, built exactly as vector-core does (deletion.rs,
+/// publish_cooperative_hide): a kind-5 rumor naming the message, `k` = 14, expiring in
+/// 30 days, gift-wrapped to the DM counterpart. Their Vector app drops the message.
+async fn send_hide(recipient_npub: &str, rumor_hex: &str) -> Result<(), String> {
+    use nostr_sdk::prelude::*;
+    use vector_sdk::vector_core::event_ext::FinalizeUnsignedWithId;
+
+    let client = vector_sdk::vector_core::state::nostr_client().ok_or("not logged in")?;
+    let me = vector_sdk::vector_core::state::my_public_key().ok_or("no public key")?;
+    let recipient = PublicKey::from_bech32(recipient_npub).map_err(|e| e.to_string())?;
+    let target = EventId::from_hex(rumor_hex).map_err(|e| e.to_string())?;
+    let expires = Timestamp::from(Timestamp::now().as_secs() + 60 * 60 * 24 * 30);
+    let rumor = EventBuilder::new(Kind::EventDeletion, "")
+        .tag(Tag::event(target))
+        .tag(Tag::custom(TagKind::custom("k"), ["14"]))
+        .tag(Tag::expiration(expires))
+        .finalize_unsigned_with_id(me);
+    vector_sdk::vector_core::inbox_relays::send_gift_wrap(&client, &recipient, rumor, [Tag::expiration(expires)])
+        .await
+        .map(|_| ())
 }
 
 fn age(d: Duration) -> String {
