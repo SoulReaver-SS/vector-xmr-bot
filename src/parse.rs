@@ -87,7 +87,8 @@ pub const USAGE: &str = "usage: /convert <amount> <unit> [to <unit>] [+N%]\n\
 e.g. /convert $300 to xmr · /convert 2.5 xmr in eur · /convert 0.01 btc xmr · /convert $300 xmr +3%\n\
 coins: xmr btc eth bnb xrp sol trx hype zec doge ltc (+ sats)\n\
 fiat: usd eur gbp try jpy cad aud chf (or $ € £ ₺ ¥ ɱ ₿ Ξ Ł)\n\
-markup: +3%, +3, or in words: w/ 3 markup · /markup 3 saves a default; +0% skips it once";
+markup: +3%, +3, w/ 3 markup · markdown: -2%, -2, w/ 2 markdown, 2% discount\n\
+/markup 3 saves a default (/markup -2 for a markdown); +0% skips it once";
 
 const SYMBOLS: [(char, Unit); 9] = [
     ('$', Unit::Fiat(Fiat::Usd)),
@@ -120,9 +121,14 @@ fn unit_alias(word: &str) -> Option<Unit> {
     })
 }
 
-/// Words that mark the number next to them as a markup percent.
-fn is_markup_word(word: &str) -> bool {
-    matches!(word, "markup" | "mark-up" | "premium" | "prem" | "margin" | "fee")
+/// Words that mark the number next to them as a markup percent (`Some(1.0)`), or as a
+/// markdown / discount, which is the same thing negated (`Some(-1.0)`).
+fn markup_word_sign(word: &str) -> Option<f64> {
+    match word {
+        "markup" | "mark-up" | "premium" | "prem" | "margin" | "fee" => Some(1.0),
+        "markdown" | "mark-down" | "discount" | "off" => Some(-1.0),
+        _ => None,
+    }
 }
 
 /// Filler that reads naturally but carries no meaning: "w/ 3 markup", "plus 2% premium".
@@ -214,14 +220,16 @@ pub fn parse(input: &str) -> Result<Query, String> {
     // Plain-text markup: "w/ 3 markup", "markup 3", "3% premium". The number next to the
     // markup word is a percent, so it's pulled out before amounts are read.
     let mut premium: Option<f64> = None;
-    while let Some(k) = tokens.iter().position(|t| is_markup_word(t)) {
+    while let Some((k, sign)) = tokens.iter().enumerate().find_map(|(i, t)| markup_word_sign(t).map(|s| (i, s))) {
         let after = tokens.get(k + 1).and_then(|t| parse_percent_number(t));
         let before = k.checked_sub(1).and_then(|i| parse_percent_number(&tokens[i]));
         let (value, idx) = match (after, before) {
             (Some(v), _) => (v, k + 1),
             (None, Some(v)) => (v, k - 1),
-            (None, None) => return Err(format!("markup how much? e.g. w/ 3 markup\n{USAGE}")),
+            (None, None) => return Err(format!("how much? e.g. w/ 3 markup or w/ 2 markdown\n{USAGE}")),
         };
+        // "markdown 2" and "markdown -2" both mean -2%.
+        let value = if sign < 0.0 { -value.abs() } else { value };
         if premium.replace(value).is_some() {
             return Err(format!("only one markup, please\n{USAGE}"));
         }
@@ -370,6 +378,17 @@ mod tests {
         let got = q("$300 to xmr w/ 3 markup");
         assert_eq!((got.amount, got.from, got.to), (300.0, USD, Unit::XMR));
         assert!(parse("$300 to xmr w/ markup").is_err());
+        for (input, pct) in [
+            ("$300 to xmr w/ 2 markdown", -2.0),
+            ("$300 xmr 2% discount", -2.0),
+            ("$300 xmr markdown 1.5", -1.5),
+            ("$300 xmr 2% off", -2.0),
+            ("$300 xmr -2%", -2.0),
+            ("$300 xmr -2", -2.0),
+        ] {
+            assert_eq!(q(input).premium_pct, Some(pct), "{input}");
+            assert_eq!(q(input).amount, 300.0, "{input}");
+        }
         assert!(parse("$300 xmr +3% w/ 2 markup").is_err());
     }
 

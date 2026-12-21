@@ -105,7 +105,7 @@ async fn main() -> vector_sdk::Result<()> {
         });
 
     bot.command("markup", "Set your default markup %, used when a /convert has no +N%")
-        .number("percent", "e.g. 3 for +3%, 0 to clear, blank to show", false)
+        .number("percent", "e.g. 3 for +3%, -2 for a markdown, 0 to clear, blank to show", false)
         .run(|ctx| async move {
             let Some(npub) = ctx.msg.author() else {
                 let _ = ctx.reply("couldn't tell who you are, try again").await;
@@ -190,6 +190,7 @@ I only understand the commands below, so free text won't start a conversation.
   No target: coins go to USD, money goes to XMR: /convert 2.5 xmr · /convert $300
   k = thousand: /convert 1k lira xmr · /convert 50k sats
   Markup, any of these: +3% · +3 · w/ 3 markup · markup 3 · 3% premium
+  Markdown (discount): -2% · -2 · w/ 2 markdown · 2% discount · 2% off
 
   Example reply:
   $300.00 USD = 0.813515 XMR
@@ -201,6 +202,7 @@ I only understand the commands below, so free text won't start a conversation.
 
 /markup: save your own default markup
   /markup 3  → all your conversions also show a +3% line
+  /markup -2  → a 2% markdown instead
   /markup  → shows your current markup
   /markup 0  → turns it off
 
