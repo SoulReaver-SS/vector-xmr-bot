@@ -161,26 +161,16 @@ async fn main() -> vector_sdk::Result<()> {
                 if !tried.insert(id.clone()) {
                     continue;
                 }
-                match core.delete_dm(&id).await {
-                    Ok(outcome) => {
+                match delete_dm_message(&chat_id, &id, mine).await {
+                    Ok(hid) => {
                         deleted += 1;
-                        if outcome.cooperative_hide_sent {
+                        if hid {
                             hides += 1;
-                        } else if mine {
-                            // Vector only sends the hide request when it still knows the
-                            // recipient, which it forgets for older messages. We know it: the
-                            // DM's npub. Send the same request so their app drops our reply.
-                            match send_hide(&chat_id, &id).await {
-                                Ok(()) => hides += 1,
-                                Err(e) => {
-                                    first_err.get_or_insert(format!("hide: {e}"));
-                                }
-                            }
                         }
                     }
                     Err(e) => {
                         failed += 1;
-                        first_err.get_or_insert(e.to_string());
+                        first_err.get_or_insert(e);
                     }
                 }
             }
@@ -193,14 +183,17 @@ async fn main() -> vector_sdk::Result<()> {
         if failed > 0 {
             note.push_str(&format!(" {failed} couldn't be deleted."));
         }
-        note.push_str(" This note disappears in a minute.");
-        let _ = channel.post(&note, PostOptions::default().expires_in(60)).await;
+        if let Err(e) = channel.send(&note).await {
+            eprintln!("── /clear note failed: {e}");
+        }
     });
 
     bot.command("help", "What this bot does and its commands").run(|ctx| async move {
         stats::hit("help", ctx.msg.is_group).await;
         respond(&ctx.msg, HELP).await;
     });
+
+    tokio::spawn(purge_old_dm_replies());
 
     println!("── listening");
     // Commands are consumed before this. Anything else in a DM gets the intro, so people
@@ -322,21 +315,95 @@ async fn send_hide(recipient_npub: &str, rumor_hex: &str) -> Result<(), String> 
         .map(|_| ())
 }
 
-/// How long the bot's replies live. Vector removes an expired message on both sides.
+/// How long the bot's replies live. Communities: a NIP-40 expiry on the message itself.
+/// DMs have no per-message expiry, so `purge_old_dm_replies` deletes them on schedule.
 const REPLY_TTL_SECS: u64 = 30 * 24 * 3600;
 
-/// Reply to `msg` as a threaded reply that deletes itself after 30 days. In a DM, the bot
-/// then forgets the incoming message: its own copy is deleted (the sender's app keeps theirs),
-/// so it doesn't keep what people send it.
+/// Reply to `msg` as a threaded reply. In a Community it carries the 30-day expiry; in a DM
+/// the bot then forgets the incoming message: its own copy is deleted (the sender's app keeps
+/// theirs), so it doesn't keep what people send it.
 async fn respond(msg: &IncomingMessage, text: &str) {
-    let opts = PostOptions::default().reply_to(msg.message.id.clone()).expires_in(REPLY_TTL_SECS);
-    if let Err(e) = msg.channel().post(text, opts).await {
+    let channel = msg.channel();
+    let id = msg.message.id.clone();
+    let sent = if msg.is_group {
+        let opts = PostOptions::default().reply_to(id.clone()).expires_in(REPLY_TTL_SECS);
+        match channel.post(text, opts).await {
+            Ok(_) => Ok(()),
+            // Older Communities have no per-message expiry either: reply w/o it.
+            Err(_) => channel.reply(&id, text).await.map(|_| ()),
+        }
+    } else {
+        channel.reply(&id, text).await.map(|_| ())
+    };
+    if let Err(e) = sent {
         eprintln!("── reply failed: {e}");
     }
     if !msg.is_group {
-        if let Err(e) = vector_sdk::VectorCore.delete_dm(&msg.message.id).await {
+        if let Err(e) = vector_sdk::VectorCore.delete_dm(&id).await {
             eprintln!("── couldn't forget an incoming DM: {e}");
         }
+    }
+}
+
+/// Delete one DM message from the bot's side. For the bot's own messages, make sure the
+/// other side's app gets the hide request too. Returns whether a hide request went out.
+async fn delete_dm_message(chat_npub: &str, id: &str, mine: bool) -> Result<bool, String> {
+    let outcome = vector_sdk::VectorCore.delete_dm(id).await.map_err(|e| e.to_string())?;
+    if outcome.cooperative_hide_sent {
+        return Ok(true);
+    }
+    if mine {
+        // Vector only sends the hide request when it still knows the recipient, which it
+        // forgets for older messages. We know it: the DM's npub. Send the same request.
+        send_hide(chat_npub, id).await.map_err(|e| format!("hide: {e}"))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Every 6 hours: delete the bot's DM replies older than 30 days, on both sides.
+/// Incoming DMs are already forgotten right after the reply, so this is all that's left.
+async fn purge_old_dm_replies() {
+    loop {
+        let cutoff = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .saturating_sub(REPLY_TTL_SECS);
+        let (mut purged, mut failed) = (0usize, 0usize);
+        let chats = vector_sdk::vector_core::db::chats::get_all_chats().unwrap_or_default();
+        for chat in chats.into_iter().filter(|c| c.id.starts_with("npub1")) {
+            let Ok(db_id) = vector_sdk::vector_core::db::id_cache::get_chat_id_by_identifier(&chat.id) else { continue };
+            let mut offset = 0;
+            loop {
+                let Ok(page) = vector_sdk::vector_core::db::events::get_message_views(db_id, 200, offset).await else { break };
+                if page.is_empty() {
+                    break;
+                }
+                let mut kept = 0;
+                for m in &page {
+                    // `at` is milliseconds in Vector; accept seconds too.
+                    let at_secs = if m.at > 10_000_000_000 { m.at / 1000 } else { m.at };
+                    if at_secs < cutoff {
+                        match delete_dm_message(&chat.id, &m.id, m.mine).await {
+                            Ok(_) => purged += 1,
+                            Err(_) => {
+                                failed += 1;
+                                kept += 1;
+                            }
+                        }
+                    } else {
+                        kept += 1;
+                    }
+                }
+                // Deleted rows drop out of the table; skip past the ones still there.
+                offset += kept;
+            }
+        }
+        if purged > 0 || failed > 0 {
+            eprintln!("── purged {purged} DM messages older than 30 days ({failed} failed)");
+        }
+        tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
     }
 }
 

@@ -36,8 +36,9 @@ gets more. A saved default applies whenever a `/convert` or `/xmr` has no `+N%`;
 
 - **DMs aren't kept.** The Vector SDK stores every DM in the bot's database by default, so
   after each reply the bot deletes its own copy of the incoming DM (the sender's app keeps theirs).
-- **Replies expire after 30 days** (NIP-40 expiry), so Vector removes them on both sides and
-  they don't pile up in the bot's database either.
+- **Replies go away after 30 days.** In Communities via a NIP-40 expiry on the message. DMs
+  have no per-message expiry, so every 6 hours the bot deletes its DM replies older than 30
+  days, with a hide request so they leave the user's Vector app too.
 - `/markup` / `/discount` store the user's npub with that one setting until `/markup 0`.
 - In Communities the bot sees channel messages like any member; those aren't deleted by it.
 
