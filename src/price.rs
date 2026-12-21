@@ -1,5 +1,5 @@
 //! Price layer: coin prices in USD (Kraken, gaps filled by Pyth if keyed, then CoinGecko) and
-//! fiat crosses (ECB reference rates via Frankfurter). Cached so a busy room
+//! fiat crosses (live via CoinGecko, ECB reference rates as fallback). Cached so a busy room
 //! costs about one request a minute.
 //!
 //! Every request goes through the Vector SDK's HTTP client, so it follows the
@@ -18,7 +18,8 @@ use crate::parse::{Coin, Fiat};
 const CRYPTO_TTL: Duration = Duration::from_secs(60);
 /// Serve an older price (clearly aged) if every source is down.
 const CRYPTO_STALE_MAX: Duration = Duration::from_secs(15 * 60);
-const FX_TTL: Duration = Duration::from_secs(6 * 3600);
+/// Live fiat rates (CoinGecko) are refreshed this often; the ECB fallback is daily anyway.
+const FX_TTL: Duration = Duration::from_secs(10 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 const UA: &str = "vector-xmr-bot/0.1";
 
@@ -35,9 +36,23 @@ pub struct Crypto {
 pub struct Fx {
     /// Units of each fiat per 1 USD. USD itself is 1.0.
     pub per_usd: HashMap<Fiat, f64>,
-    /// The ECB reference date the rates are from, e.g. "2026-12-18".
-    pub date: String,
+    /// `None` for live CoinGecko rates; `Some("2026-12-18")` for the ECB fallback's date.
+    pub ecb_date: Option<String>,
     pub fetched: Instant,
+}
+
+impl Fx {
+    /// Where the rate came from, for the reply: "CoinGecko · 2m ago" or "ECB 2026-12-18".
+    pub fn label(&self) -> String {
+        match &self.ecb_date {
+            Some(date) => format!("ECB {date}"),
+            None => {
+                let s = self.fetched.elapsed().as_secs();
+                let age = if s < 2 { "just now".to_string() } else if s < 120 { format!("{s}s ago") } else { format!("{}m ago", s / 60) };
+                format!("CoinGecko · {age}")
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -184,31 +199,59 @@ pub async fn crypto() -> Result<Crypto, String> {
     }
 }
 
-/// Fiat rates per USD (ECB reference, daily). Only fetched when a non-USD fiat is asked for.
+/// Live fiat rates from CoinGecko: the price of USDT in every fiat, divided by its price in
+/// USD, so a slight USDT depeg cancels out. All fiats in one request.
+async fn fx_from_coingecko() -> Result<HashMap<Fiat, f64>, String> {
+    let codes: Vec<String> = Fiat::ALL.iter().map(|f| f.code().to_lowercase()).collect();
+    let url = format!("https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies={}", codes.join(","));
+    let v = get_json(&url, None).await?;
+    let usdt_in_usd = num(&v["tether"]["usd"]).ok_or("coingecko fx: no USD")?;
+    let mut per_usd = HashMap::from([(Fiat::Usd, 1.0)]);
+    for f in Fiat::ALL.into_iter().filter(|f| *f != Fiat::Usd) {
+        if let Some(r) = num(&v["tether"][f.code().to_lowercase().as_str()]) {
+            per_usd.insert(f, r / usdt_in_usd);
+        }
+    }
+    if per_usd.len() < 2 {
+        return Err("coingecko fx: empty".into());
+    }
+    Ok(per_usd)
+}
+
+/// ECB reference rates via Frankfurter: daily, no weekends. The fallback.
+async fn fx_from_ecb() -> Result<(HashMap<Fiat, f64>, String), String> {
+    let symbols: Vec<&str> = Fiat::ALL.iter().filter(|f| **f != Fiat::Usd).map(|f| f.code()).collect();
+    let url = format!("https://api.frankfurter.dev/v1/latest?base=USD&symbols={}", symbols.join(","));
+    let v = get_json(&url, None).await?;
+    let mut per_usd = HashMap::from([(Fiat::Usd, 1.0)]);
+    for f in Fiat::ALL {
+        if let Some(r) = num(&v["rates"][f.code()]) {
+            per_usd.insert(f, r);
+        }
+    }
+    Ok((per_usd, v["date"].as_str().unwrap_or("?").to_string()))
+}
+
+/// Fiat rates per USD: live from CoinGecko, ECB if that fails, the last table if both fail.
+/// Only fetched when a non-USD fiat is asked for.
 pub async fn fx() -> Result<Fx, String> {
     let mut c = cache().lock().await;
     if let Some(hit) = c.fx.as_ref().filter(|x| x.fetched.elapsed() < FX_TTL) {
         return Ok(hit.clone());
     }
-    let symbols: Vec<&str> = Fiat::ALL.iter().filter(|f| **f != Fiat::Usd).map(|f| f.code()).collect();
-    let url = format!("https://api.frankfurter.dev/v1/latest?base=USD&symbols={}", symbols.join(","));
-    match get_json(&url, None).await {
-        Ok(v) => {
-            let mut per_usd = HashMap::from([(Fiat::Usd, 1.0)]);
-            for f in Fiat::ALL {
-                if let Some(r) = num(&v["rates"][f.code()]) {
-                    per_usd.insert(f, r);
-                }
-            }
-            let fresh = Fx {
-                per_usd,
-                date: v["date"].as_str().unwrap_or("?").to_string(),
-                fetched: Instant::now(),
-            };
-            c.fx = Some(fresh.clone());
-            Ok(fresh)
+    let fresh = match fx_from_coingecko().await {
+        Ok(per_usd) => Ok(Fx { per_usd, ecb_date: None, fetched: Instant::now() }),
+        Err(e) => {
+            eprintln!("fiat rates: {e}, using ECB");
+            fx_from_ecb().await.map(|(per_usd, date)| Fx { per_usd, ecb_date: Some(date), fetched: Instant::now() })
         }
-        // FX moves slowly; an older table beats no answer.
+    };
+    match fresh {
+        Ok(f) => {
+            c.fx = Some(f.clone());
+            Ok(f)
+        }
+        // Fiat moves slowly; an older table beats no answer.
         Err(e) => c.fx.clone().ok_or_else(|| format!("couldn't fetch fiat rates: {e}")),
     }
 }

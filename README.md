@@ -60,10 +60,11 @@ Keys: `convert`, `convert_text` (a no-slash conversion in a DM), `convert_error`
 
 To add a coin: one entry in `src/coins.rs`.
 
-Fiat crosses (EUR, GBP, TRY…) come from ECB reference rates via Frankfurter, refreshed
-every 6h. Crypto prices are cached 60s; if every source is down, a price up to 15 min old
-is served with its age shown. All requests use the SDK's HTTP client, so with
-`USE_TOR=1` they go over Tor like the rest of the bot's traffic.
+Fiat crosses (EUR, GBP, TRY…) are live: CoinGecko's USDT price in each fiat, divided by
+USDT's USD price so a small depeg cancels out, refreshed every 10 min. If CoinGecko fails,
+ECB reference rates via Frankfurter (daily, none on weekends) are used, and the reply says so. Crypto prices are cached 60s; if every source is down, a price up to 15 min old is served
+with its age shown. All requests use the SDK's HTTP client, so with `USE_TOR=1` they go over
+Tor like the rest of the bot's traffic.
 
 ## Build and release
 

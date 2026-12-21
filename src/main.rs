@@ -25,8 +25,8 @@ use std::time::Duration;
 use parse::{Coin, Fiat, Query, Unit};
 use vector_sdk::{IncomingMessage, PostOptions, VectorBot};
 
-const ABOUT: &str = "XMR & top coin prices and conversions. Type / for commands. \
-Prices: Kraken (CoinGecko fallback), fiat via ECB rates. Not financial advice. \
+const ABOUT: &str = "XMR & top coin prices and conversions. Type /help to get started. \
+Prices: Kraken (CoinGecko fallback), fiat live via CoinGecko (ECB fallback). Not financial advice. \
 Doesn't keep your DMs; replies delete themselves after 30 days. Keeps anonymous usage counts to improve the bot. \
 Alpha: questions, comments or recommendations? Contact SoulReaver: npub1nu78yt3grwq7jdp0twz56ral4ez6s2xx9zt96yjz8p89grvmzu5sdwndfa";
 
@@ -284,7 +284,7 @@ with +3%: 0.789821 XMR
 **Coins:** XMR BTC ETH BNB XRP SOL TRX HYPE ZEC DOGE LTC, sats
 **Fiat:** USD EUR GBP TRY JPY CAD AUD CHF
 **Symbols:** $ € £ ₺ ¥ ɱ ₿ Ξ Ł
-Prices: Kraken, CoinGecko fallback; fiat via ECB. Not financial advice.
+Prices: Kraken, CoinGecko fallback; fiat live via CoinGecko, ECB fallback. Not financial advice.
 
 **Privacy:** I don't keep what you DM me: your message is deleted from my side right after I reply, and my replies delete themselves after 30 days (on both sides, in Vector). To improve the bot I keep anonymous usage counts: which command ran, per day, DM or Community, with no npubs, messages or amounts. If you save a default with /markup or /discount, your npub is stored with that one setting so it can apply to you; `/markup 0` deletes it.
 
@@ -516,7 +516,7 @@ async fn answer(q: &Query, default_markup: bool) -> Result<String, String> {
     text.push_str(&format!("\n{} · {} · {}", rate_parts.join(" · "), crypto.source, age(crypto.fetched.elapsed())));
     if let (Some(f), Some(fx)) = (non_usd_fiat, fx.as_ref()) {
         if let Some(r) = fx.per_usd.get(&f) {
-            text.push_str(&format!("\nUSD/{} {} (ECB {})", f.code(), convert::group(*r, 4), fx.date));
+            text.push_str(&format!("\nUSD/{} {} · {}", f.code(), convert::group(*r, 4), fx.label()));
         }
     }
     Ok(text)
