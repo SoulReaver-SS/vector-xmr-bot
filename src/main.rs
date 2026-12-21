@@ -314,7 +314,7 @@ async fn send_hide(recipient_npub: &str, rumor_hex: &str) -> Result<(), String> 
     let expires = Timestamp::from(Timestamp::now().as_secs() + 60 * 60 * 24 * 30);
     let rumor = EventBuilder::new(Kind::EventDeletion, "")
         .tag(Tag::event(target))
-        .tag(Tag::custom(TagKind::custom("k"), ["14"]))
+        .tag(Tag::custom("k", ["14"]))
         .tag(Tag::expiration(expires))
         .finalize_unsigned_with_id(me);
     vector_sdk::vector_core::inbox_relays::send_gift_wrap(&client, &recipient, rumor, [Tag::expiration(expires)])
