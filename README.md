@@ -43,18 +43,29 @@ every 6h. Crypto prices are cached 60s; if every source is down, a price up to 1
 is served with its age shown. All requests use the SDK's HTTP client, so with
 `USE_TOR=1` they go over Tor like the rest of the bot's traffic.
 
-## Build
+## Build and release
 
-GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds two
-`aarch64` binaries on a native arm64 runner: `plain` and `tor` (`--features tor`).
-Grab them from the run's artifacts.
+GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds two `aarch64`
+binaries on a native arm64 runner: `plain` and `tor` (`--features tor`).
 
-## Deploy on the Pi 5
-
-**[Pi]** Install the binary, config and service:
+Pushing a version tag also publishes them as a GitHub Release, with a `SHA256SUMS` file:
 
 ```sh
-sudo install -m 755 vector-xmr-bot /usr/local/bin/vector-xmr-bot
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+## Deploy on the Pi
+
+**[Pi]** First install (no GitHub login needed, the repo and releases are public):
+
+```sh
+git clone https://github.com/SoulReaver-SS/vector-xmr-bot.git ~/vector-xmr-bot
+cd ~/vector-xmr-bot
+curl -fLO https://github.com/SoulReaver-SS/vector-xmr-bot/releases/latest/download/vector-xmr-bot-aarch64-plain
+curl -fLO https://github.com/SoulReaver-SS/vector-xmr-bot/releases/latest/download/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+sudo install -m 755 vector-xmr-bot-aarch64-plain /usr/local/bin/vector-xmr-bot
 sudo install -m 600 .env.example /etc/vector-xmr-bot.env
 sudo micro /etc/vector-xmr-bot.env          # set VECTOR_WHITELIST etc.
 sudo cp deploy/vector-xmr-bot.service /etc/systemd/system/
@@ -62,6 +73,19 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now vector-xmr-bot
 journalctl -u vector-xmr-bot -f             # prints "online as npub1…"
 ```
+
+**[Pi]** Update to the latest release:
+
+```sh
+cd ~/vector-xmr-bot && git pull
+curl -fLO https://github.com/SoulReaver-SS/vector-xmr-bot/releases/latest/download/vector-xmr-bot-aarch64-plain
+curl -fLO https://github.com/SoulReaver-SS/vector-xmr-bot/releases/latest/download/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+sudo install -m 755 vector-xmr-bot-aarch64-plain /usr/local/bin/vector-xmr-bot
+sudo systemctl restart vector-xmr-bot
+```
+
+Use `-tor` instead of `-plain` for the Tor build (and set `USE_TOR=1`).
 
 **[Vector app]** Add the bot to a Community: invite its npub from an account listed in
 `VECTOR_WHITELIST` (it auto-joins), then type `/` in a channel. DMs work with no setup.
