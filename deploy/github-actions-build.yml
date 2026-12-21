@@ -52,12 +52,24 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum vector-xmr-bot-aarch64-* > SHA256SUMS && cat SHA256SUMS
+      # Title and notes come from this tag's section in CHANGELOG.md ("## v0.1.15: Title").
+      - name: Notes from CHANGELOG.md
+        id: notes
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          title=$(grep -m1 "^## ${tag}[: ]" CHANGELOG.md | sed "s/^## //")
+          echo "title=${title:-$tag}" >> "$GITHUB_OUTPUT"
+          awk -v t="$tag" '$0 ~ "^## "t"[: ]" {f=1; next} /^## /{f=0} f' CHANGELOG.md > release-notes.md
+          cat release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
+          name: ${{ steps.notes.outputs.title }}
+          body_path: release-notes.md
           files: dist/*
           generate_release_notes: true

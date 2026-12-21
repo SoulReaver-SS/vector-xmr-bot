@@ -71,7 +71,9 @@ Tor like the rest of the bot's traffic.
 GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds two `aarch64`
 binaries on a native arm64 runner: `plain` and `tor` (`--features tor`).
 
-Pushing a version tag also publishes them as a GitHub Release, with a `SHA256SUMS` file:
+Pushing a version tag also publishes them as a GitHub Release, with a `SHA256SUMS` file.
+The release title and notes come from that tag's section in `CHANGELOG.md`, so add a
+`## v0.1.x: Title` section there before tagging:
 
 ```sh
 git tag v0.1.0
