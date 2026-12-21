@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use parse::{Coin, Fiat, Query, Unit};
-use vector_sdk::VectorBot;
+use vector_sdk::{PostOptions, VectorBot};
 
 const ABOUT: &str = "XMR & top coin prices and conversions. Type / for commands. \
 Prices: Kraken (CoinGecko fallback), fiat via ECB rates. Not financial advice. \
@@ -127,6 +127,44 @@ async fn main() -> vector_sdk::Result<()> {
             let _ = ctx.reply(text).await;
         });
 
+    bot.command("clear", "Delete our whole DM history, on both sides (DMs only)").run(|ctx| async move {
+        stats::hit("clear", ctx.msg.is_group).await;
+        if ctx.msg.is_group {
+            let _ = ctx.reply("/clear only works in a DM with me. I can't wipe a Community channel.").await;
+            return;
+        }
+        let channel = ctx.msg.channel();
+        let chat_id = ctx.msg.chat_id.clone();
+        let core = ctx.bot.core();
+        let (mut deleted, mut failed) = (0usize, 0usize);
+        // Deleted messages leave the chat, so each round reads from the top again.
+        for _ in 0..10 {
+            let batch = core.get_messages(&chat_id, 500, 0).await;
+            if batch.is_empty() {
+                break;
+            }
+            let mut ok_this_round = 0;
+            for m in &batch {
+                match channel.delete(&m.id).await {
+                    Ok(()) => {
+                        deleted += 1;
+                        ok_this_round += 1;
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            if ok_this_round == 0 {
+                break; // only undeletable ones left
+            }
+        }
+        let mut note = format!("🧹 Cleared {deleted} messages from our DM.");
+        if failed > 0 {
+            note.push_str(&format!(" {failed} couldn't be deleted."));
+        }
+        note.push_str(" This note disappears in a minute.");
+        let _ = channel.post(&note, PostOptions::default().expires_in(60)).await;
+    });
+
     bot.command("help", "What this bot does and its commands").run(|ctx| async move {
         stats::hit("help", ctx.msg.is_group).await;
         let _ = ctx.reply(HELP).await;
@@ -200,6 +238,8 @@ with +3%: 0.789821 XMR
 - `/discount 2` → a 2% discount instead
 - `/markup` → shows your current setting
 - `/markup 0` → turns it off
+
+**/clear**: deletes our whole DM history, on both sides (DMs only). Vector removes it from your app too; other Nostr apps may keep their copy.
 
 **/help**: this message
 
