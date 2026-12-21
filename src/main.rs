@@ -140,7 +140,7 @@ async fn main() -> vector_sdk::Result<()> {
         // the newest may not be flushed to the database yet. Read both, delete each id once.
         let db_chat = vector_sdk::vector_core::db::id_cache::get_chat_id_by_identifier(&chat_id).ok();
         let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let (mut deleted, mut failed) = (0usize, 0usize);
+        let (mut deleted, mut failed, mut hides) = (0usize, 0usize, 0usize);
         let mut first_err: Option<String> = None;
         for _ in 0..50 {
             let mut ids: Vec<String> = core.get_messages(&chat_id, 500, 0).await.into_iter().map(|m| m.id).collect();
@@ -161,8 +161,13 @@ async fn main() -> vector_sdk::Result<()> {
                 if !tried.insert(id.clone()) {
                     continue;
                 }
-                match channel.delete(&id).await {
-                    Ok(()) => deleted += 1,
+                match core.delete_dm(&id).await {
+                    Ok(outcome) => {
+                        deleted += 1;
+                        if outcome.cooperative_hide_sent {
+                            hides += 1;
+                        }
+                    }
                     Err(e) => {
                         failed += 1;
                         first_err.get_or_insert(e.to_string());
@@ -171,7 +176,7 @@ async fn main() -> vector_sdk::Result<()> {
             }
         }
         eprintln!(
-            "── /clear in a DM: {deleted} deleted, {failed} failed{}",
+            "── /clear in a DM: {deleted} deleted, {hides} hide requests sent, {failed} failed{}",
             first_err.as_deref().map(|e| format!(" (first error: {e})")).unwrap_or_default()
         );
         let mut note = format!("🧹 Cleared {deleted} messages from our DM.");
