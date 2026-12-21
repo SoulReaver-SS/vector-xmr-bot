@@ -1,0 +1,40 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked || cargo test
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - name: plain
+            features: ""
+          - name: tor
+            features: "--features tor"
+    # Native arm64 runner: builds the Pi 5 binary without cross-compiling.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - run: cargo build --release ${{ matrix.features }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vector-xmr-bot-aarch64-${{ matrix.name }}
+          path: target/release/vector-xmr-bot

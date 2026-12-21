@@ -1,0 +1,225 @@
+//! vector-xmr-bot: XMR/BTC price and conversion slash commands for Vector.
+//!
+//!   /convert $300 to xmr     /convert 2.5 xmr in eur     /convert $300 to xmr w/ 3 markup
+//!   /xmr                     /xmr 300
+//!   /markup 3                (your default markup, applied when a query has no +N%)
+//!
+//! Config (env or a .env-style file loaded by systemd):
+//!   VECTOR_WHITELIST  comma-separated npubs whose Community invites are auto-accepted
+//!   VECTOR_NSEC       optional; without it a persistent identity is created in the data dir
+//!   VECTOR_DATA_DIR   where the bot keeps its identity and database
+//!   BOT_NAME          display name (default "XMR Rates")
+//!   USE_TOR=1         route everything over embedded Tor (needs the `tor` build feature)
+//!   PYTH_API_KEY      optional; adds Pyth as a second price source
+
+mod convert;
+mod parse;
+mod prefs;
+mod price;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use parse::{Fiat, Query, Unit};
+use vector_sdk::VectorBot;
+
+const ABOUT: &str = "XMR & BTC prices and conversions. Type / for commands. \
+Prices: Kraken (CoinGecko fallback), fiat via ECB rates. Not financial advice.";
+
+#[tokio::main]
+async fn main() -> vector_sdk::Result<()> {
+    let name = std::env::var("BOT_NAME").unwrap_or_else(|_| "XMR Rates".to_string());
+    let whitelist: Vec<String> = std::env::var("VECTOR_WHITELIST")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut builder = VectorBot::builder();
+    if let Some(nsec) = std::env::var("VECTOR_NSEC").ok().filter(|s| !s.is_empty()) {
+        builder = builder.nsec(nsec);
+    }
+    if whitelist.is_empty() {
+        eprintln!("── VECTOR_WHITELIST is empty: Community invites will wait for manual acceptance");
+    } else {
+        builder = builder.whitelist(whitelist.clone());
+    }
+    if std::env::var("USE_TOR").as_deref() == Ok("1") {
+        #[cfg(feature = "tor")]
+        {
+            builder = builder.tor();
+            println!("── routing over Tor (bootstrapping can take a bit)");
+        }
+        #[cfg(not(feature = "tor"))]
+        eprintln!("── USE_TOR=1 ignored: this binary was built without the `tor` feature");
+    }
+
+    let bot = builder.build().await?;
+    println!("── {name} online as {}", bot.npub());
+    println!("── auto-joins invites from {} npub(s)", whitelist.len());
+
+    // Bot-flagged profile so Vector badges it and shows its `/` commands. Deferred until
+    // listening has connected the relays.
+    {
+        let bot = bot.clone();
+        let name = name.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            match bot.update_profile(&name, "", "", ABOUT).await {
+                Ok(()) => println!("── profile published"),
+                Err(e) => eprintln!("── profile publish failed: {e}"),
+            }
+        });
+    }
+
+    bot.command("convert", "Convert between XMR, BTC and fiat")
+        .string("query", "e.g. $300 to xmr · 2.5 xmr in eur · 0.01 btc xmr · $300 to xmr w/ 3 markup", true)
+        .run(|ctx| async move {
+            let input = ctx.str("query").unwrap_or_default().to_string();
+            let text = match parse::parse(&input) {
+                Ok(mut q) => {
+                    let from_default = apply_default_markup(&mut q, ctx.msg.author()).await;
+                    answer(&q, from_default).await.unwrap_or_else(|e| format!("⚠️ {e}"))
+                }
+                Err(e) => e,
+            };
+            let _ = ctx.reply(text).await;
+        });
+
+    bot.command("xmr", "XMR price, or convert a USD amount to XMR")
+        .number("amount", "USD amount (leave blank for the price)", false)
+        .run(|ctx| async move {
+            let text = match ctx.number("amount") {
+                Some(a) if a > 0.0 && a.is_finite() => {
+                    let mut q = Query { amount: a, from: Unit::Fiat(Fiat::Usd), to: Unit::Xmr, premium_pct: None };
+                    let from_default = apply_default_markup(&mut q, ctx.msg.author()).await;
+                    answer(&q, from_default).await.unwrap_or_else(|e| format!("⚠️ {e}"))
+                }
+                Some(_) => "amount must be above 0".to_string(),
+                None => price_line().await.unwrap_or_else(|e| format!("⚠️ {e}")),
+            };
+            let _ = ctx.reply(text).await;
+        });
+
+    bot.command("markup", "Set your default markup %, used when a /convert has no +N%")
+        .number("percent", "e.g. 3 for +3%, 0 to clear, blank to show", false)
+        .run(|ctx| async move {
+            let Some(npub) = ctx.msg.author() else {
+                let _ = ctx.reply("couldn't tell who you are, try again").await;
+                return;
+            };
+            let text = match ctx.number("percent") {
+                None => match prefs::get(&npub).await {
+                    Some(p) => format!("your default markup is {p:+}%\n/markup 0 clears it · add +0% to a /convert to skip it once"),
+                    None => "no default markup set. /markup 3 sets +3%".to_string(),
+                },
+                Some(p) if !p.is_finite() || p.abs() >= 100.0 => "markup must be between -99 and 99".to_string(),
+                Some(p) if p == 0.0 => match prefs::set(&npub, None).await {
+                    Ok(()) => "default markup cleared".to_string(),
+                    Err(e) => format!("⚠️ {e}"),
+                },
+                Some(p) => match prefs::set(&npub, Some(p)).await {
+                    Ok(()) => format!("saved: your conversions now show a {p:+}% line too\n/markup 0 clears it · add +0% to a /convert to skip it once"),
+                    Err(e) => format!("⚠️ {e}"),
+                },
+            };
+            let _ = ctx.reply(text).await;
+        });
+
+    println!("── listening");
+    let listen = bot.on_message(|_bot, _msg| async move {
+        // Commands are consumed before this; ordinary chat is ignored on purpose.
+    });
+
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+
+    tokio::select! {
+        res = listen => res?,
+        _ = tokio::signal::ctrl_c() => println!("── interrupted"),
+        _ = term => println!("── terminated"),
+    }
+    bot.logout().await;
+    Ok(())
+}
+
+fn age(d: Duration) -> String {
+    match d.as_secs() {
+        0..=1 => "just now".to_string(),
+        s @ 2..=119 => format!("{s}s ago"),
+        s => format!("{}m ago", s / 60),
+    }
+}
+
+/// Fill in the sender's saved markup when the query didn't give one. `+0%` counts as given,
+/// so it skips the default for that one query. Returns whether the default was used.
+async fn apply_default_markup(q: &mut Query, author: Option<String>) -> bool {
+    if q.premium_pct.is_some() {
+        return false;
+    }
+    let Some(npub) = author else { return false };
+    match prefs::get(&npub).await {
+        Some(p) => {
+            q.premium_pct = Some(p);
+            true
+        }
+        None => false,
+    }
+}
+
+async fn answer(q: &Query, default_markup: bool) -> Result<String, String> {
+    let crypto = price::crypto().await?;
+    let non_usd_fiat = [q.from, q.to].into_iter().find_map(|u| match u {
+        Unit::Fiat(f) if f != Fiat::Usd => Some(f),
+        _ => None,
+    });
+
+    let usd_only = HashMap::from([(Fiat::Usd, 1.0)]);
+    let fx = match non_usd_fiat {
+        Some(_) => Some(price::fx().await?),
+        None => None,
+    };
+    let fiat_per_usd = fx.as_ref().map(|f| &f.per_usd).unwrap_or(&usd_only);
+
+    let rates = convert::Rates { xmr_usd: crypto.xmr_usd, btc_usd: crypto.btc_usd, fiat_per_usd };
+    let out = convert::compute(q, &rates)?;
+
+    let mut text = format!("{} = {}", convert::amount(q.amount, q.from), convert::amount(out.market, q.to));
+    if let (Some(p), Some(v)) = (q.premium_pct, out.with_premium) {
+        if p != 0.0 {
+            let note = if default_markup { " (your default)" } else { "" };
+            text.push_str(&format!("\nwith {p:+}%{note}: {}", convert::amount(v, q.to)));
+        }
+    }
+
+    // Rate line: the crypto in the pair, in USD, plus the fiat cross if one was used.
+    let (coin, usd) = if q.from == Unit::Xmr || q.to == Unit::Xmr { ("XMR", crypto.xmr_usd) } else { ("BTC", crypto.btc_usd) };
+    text.push_str(&format!("\n1 {coin} = ${} · {} · {}", convert::group(usd, 2), crypto.source, age(crypto.fetched.elapsed())));
+    if let (Some(f), Some(fx)) = (non_usd_fiat, fx.as_ref()) {
+        if let Some(r) = fx.per_usd.get(&f) {
+            text.push_str(&format!("\nUSD/{} {} (ECB {})", f.code(), convert::group(*r, 4), fx.date));
+        }
+    }
+    Ok(text)
+}
+
+async fn price_line() -> Result<String, String> {
+    let c = price::crypto().await?;
+    Ok(format!(
+        "1 XMR = ${} · 1 BTC = ${}\n{} · {}",
+        convert::group(c.xmr_usd, 2),
+        convert::group(c.btc_usd, 0),
+        c.source,
+        age(c.fetched.elapsed())
+    ))
+}

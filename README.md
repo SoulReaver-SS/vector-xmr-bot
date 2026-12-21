@@ -1,0 +1,65 @@
+# vector-xmr-bot
+
+XMR / BTC price and conversion bot for [Vector](https://vectorapp.io), built on
+`vector_sdk` 0.14. Its commands show up in Vector's `/` picker.
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `/convert $300 to xmr` | Free-form conversion (see below) |
+| `/xmr` | XMR and BTC price |
+| `/xmr 300` | 300 USD → XMR |
+| `/markup 3` | Save your default markup (+3%). `/markup` shows it, `/markup 0` clears it |
+
+`/convert` accepts: `$300 to xmr`, `300usd xmr`, `300$ -> xmr`, `2.5 xmr in eur`,
+`1k ₺ to xmr`, `0.01 btc to xmr`, `50k sats`, `1 btc to sats`, `1,250.50 usd to xmr`,
+`$300 xmr +3%`. Units: xmr btc sats usd eur gbp try jpy cad aud chf, or $ € £ ₺ ¥ ɱ ₿.
+No target means crypto → USD, fiat → XMR. Fiat → fiat is refused.
+
+Markup can be written with symbols (`+3%`, `+3`) or in words (`w/ 3 markup`,
+`with 3% premium`, `markup 3`, `plus 2 fee`). A number next to a markup word is always a
+percent, so `3` means 3%.
+
+Markup marks up XMR's price (BTC's if no XMR in the pair): buying XMR gets less, selling
+gets more. A saved default applies whenever a `/convert` or `/xmr` has no `+N%`;
+`+0%` skips it for one query. Defaults are stored per npub in `$VECTOR_DATA_DIR/markups.json`.
+
+## Prices
+
+1. Kraken public ticker (last trade), no key
+2. Pyth Hermes, only if `PYTH_API_KEY` is set (paid since Aug 2026)
+3. CoinGecko `simple/price`, no key
+
+Fiat crosses (EUR, GBP, TRY…) come from ECB reference rates via Frankfurter, refreshed
+every 6h. Crypto prices are cached 60s; if every source is down, a price up to 15 min old
+is served with its age shown. All requests use the SDK's HTTP client, so with
+`USE_TOR=1` they go over Tor like the rest of the bot's traffic.
+
+## Build
+
+GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds two
+`aarch64` binaries on a native arm64 runner: `plain` and `tor` (`--features tor`).
+Grab them from the run's artifacts.
+
+## Deploy on the Pi 5
+
+**[Pi]** Install the binary, config and service:
+
+```sh
+sudo install -m 755 vector-xmr-bot /usr/local/bin/vector-xmr-bot
+sudo install -m 600 .env.example /etc/vector-xmr-bot.env
+sudo micro /etc/vector-xmr-bot.env          # set VECTOR_WHITELIST etc.
+sudo cp deploy/vector-xmr-bot.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now vector-xmr-bot
+journalctl -u vector-xmr-bot -f             # prints "online as npub1…"
+```
+
+**[Vector app]** Add the bot to a Community: invite its npub from an account listed in
+`VECTOR_WHITELIST` (it auto-joins), then type `/` in a channel. DMs work with no setup.
+
+## Config
+
+See `.env.example`. `VECTOR_WHITELIST` is the important one: without it, invites wait
+for manual acceptance, and with `.public()` anyone could pull the bot into their rooms.
