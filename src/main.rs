@@ -136,27 +136,44 @@ async fn main() -> vector_sdk::Result<()> {
         let channel = ctx.msg.channel();
         let chat_id = ctx.msg.chat_id.clone();
         let core = ctx.bot.core();
+        // History lives in the bot's database; only recent messages are also in memory, and
+        // the newest may not be flushed to the database yet. Read both, delete each id once.
+        let db_chat = vector_sdk::vector_core::db::id_cache::get_chat_id_by_identifier(&chat_id).ok();
+        let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
         let (mut deleted, mut failed) = (0usize, 0usize);
-        // Deleted messages leave the chat, so each round reads from the top again.
-        for _ in 0..10 {
-            let batch = core.get_messages(&chat_id, 500, 0).await;
-            if batch.is_empty() {
-                break;
-            }
-            let mut ok_this_round = 0;
-            for m in &batch {
-                match channel.delete(&m.id).await {
-                    Ok(()) => {
-                        deleted += 1;
-                        ok_this_round += 1;
+        let mut first_err: Option<String> = None;
+        for _ in 0..50 {
+            let mut ids: Vec<String> = core.get_messages(&chat_id, 500, 0).await.into_iter().map(|m| m.id).collect();
+            if let Some(db_id) = db_chat {
+                match vector_sdk::vector_core::db::events::get_message_views(db_id, 200, 0).await {
+                    Ok(rows) => ids.extend(rows.into_iter().map(|m| m.id)),
+                    Err(e) => {
+                        first_err.get_or_insert(format!("history read: {e}"));
                     }
-                    Err(_) => failed += 1,
                 }
             }
-            if ok_this_round == 0 {
-                break; // only undeletable ones left
+            ids.retain(|id| !tried.contains(id));
+            ids.dedup();
+            if ids.is_empty() {
+                break;
+            }
+            for id in ids {
+                if !tried.insert(id.clone()) {
+                    continue;
+                }
+                match channel.delete(&id).await {
+                    Ok(()) => deleted += 1,
+                    Err(e) => {
+                        failed += 1;
+                        first_err.get_or_insert(e.to_string());
+                    }
+                }
             }
         }
+        eprintln!(
+            "── /clear in a DM: {deleted} deleted, {failed} failed{}",
+            first_err.as_deref().map(|e| format!(" (first error: {e})")).unwrap_or_default()
+        );
         let mut note = format!("🧹 Cleared {deleted} messages from our DM.");
         if failed > 0 {
             note.push_str(&format!(" {failed} couldn't be deleted."));
