@@ -78,7 +78,7 @@ async fn main() -> vector_sdk::Result<()> {
     }
 
     bot.command("convert", "Convert between XMR, BTC, other top coins and fiat")
-        .string("query", "e.g. $300 to xmr · 2.5 xmr in eur · 0.01 btc xmr · $300 to xmr w/ 3 markup", true)
+        .string("query", "e.g. $300 to xmr · .573 xmr · how much usd for .573 xmr · $300 xmr w/ 15 markup", true)
         .run(|ctx| async move {
             let input = ctx.str("query").unwrap_or_default().to_string();
             let text = match parse::parse(&input) {
@@ -196,11 +196,19 @@ async fn main() -> vector_sdk::Result<()> {
     tokio::spawn(purge_old_dm_replies());
 
     println!("── listening");
-    // Commands are consumed before this. Anything else in a DM gets the intro, so people
-    // know it's a command bot and not a chatbot. In Communities ordinary chat is ignored,
-    // or the bot would answer every message in the room.
+    // Commands are consumed before this. In a DM, plain text is tried as a conversion first
+    // (".573 xmr", "how much usd for .573 xmr"), so no slash is needed; anything else gets the
+    // intro, so people know it's a command bot and not a chatbot. In Communities ordinary chat
+    // is ignored, or the bot would answer every message in the room.
     let listen = bot.on_message(|_bot, msg| async move {
         if msg.is_mine() || msg.is_group {
+            return;
+        }
+        if let Ok(mut q) = parse::parse(msg.text()) {
+            stats::hit("convert_text", false).await;
+            let from_default = apply_default_markup(&mut q, msg.author()).await;
+            let text = answer(&q, from_default).await.unwrap_or_else(|e| format!("⚠️ {e}"));
+            respond(&msg, &text).await;
             return;
         }
         // One intro per chat per minute, so another bot can't ping-pong with it.
@@ -242,11 +250,15 @@ const HELP: &str = r#"Hi, I'm a price bot for Monero and other top coins. I'm **
 - `/convert xmr eur` → price of 1 XMR in euros
 - `/convert $300 to xmr w/ 3 markup` → also shows the amount after a 3% markup (handy for P2P quotes)
 
+**Ask it like a question:** `/convert how much usd for .573 xmr` · `/convert how much xmr is $300`
+
+**In a DM you can skip the command:** just send `.573 xmr` or `how much usd for .573 xmr`.
+
 **Short forms work too.** These all mean the same: `300usd xmr` · `300 usd xmr` · `$300 xmr` · `300$ -> xmr` · `300 dollars in xmr`
 - "to" is optional: `/convert 2.5xmr eur`
 - No target: coins go to USD, money goes to XMR: `/convert 2.5 xmr` · `/convert $300`
 - k = thousand: `/convert 1k lira xmr` · `/convert 50k sats`
-- Markup: `+3%` · `+3` · `w/ 3 markup` · `markup 3` · `3% premium`
+- Markup: `+3%` · `+3` · `%3` · `w/ 3 markup` · `markup 3` · `3% premium`
 - Discount: `-2%` · `-2` · `w/ 2 discount` · `2% off` · `w/ 2 markdown`
 
 Example reply:

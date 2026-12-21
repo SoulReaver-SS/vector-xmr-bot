@@ -20,7 +20,8 @@ the commands (at most once a minute per chat). In Communities, ordinary chat is 
 
 `/convert` accepts: `$300 to xmr`, `300usd xmr`, `300$ -> xmr`, `2.5 xmr in eur`,
 `1k ₺ to xmr`, `0.01 btc to xmr`, `50k sats`, `1 btc to sats`, `1,250.50 usd to xmr`,
-`$300 xmr +3%`. Coins: xmr btc eth bnb xrp sol trx hype zec doge ltc, plus sats. Fiat: usd eur gbp try jpy
+`$300 xmr +3%`, `.573 xmr %15`, `how much usd for .573 xmr`, `how much xmr is $300`. In a DM,
+plain text works w/o the command (`.573 xmr`); anything it can't read gets the intro. Coins: xmr btc eth bnb xrp sol trx hype zec doge ltc, plus sats. Fiat: usd eur gbp try jpy
 cad aud chf. Symbols: $ € £ ₺ ¥ ɱ ₿ Ξ Ł. `/convert 1 sol` gives a coin's price.
 No target means crypto → USD, fiat → XMR. Fiat → fiat is refused.
 
@@ -46,7 +47,7 @@ gets more. A saved default applies whenever a `/convert` or `/xmr` has no `+N%`;
 
 The bot counts how often each command runs, per UTC day, split by DM vs Community, in
 `$VECTOR_DATA_DIR/stats.json`. Only counts: no npubs, chat ids, amounts or query text.
-Keys: `convert`, `convert_error` (input it couldn't parse), `xmr`, `markup`, `discount`,
+Keys: `convert`, `convert_text` (a no-slash conversion in a DM), `convert_error` (input it couldn't parse), `xmr`, `markup`, `discount`,
 `clear`, `help`, `intro` (the DM intro sent for a non-command message).
 
 **[Pi]** `sudo cat /var/lib/private/vector-xmr-bot/stats.json`

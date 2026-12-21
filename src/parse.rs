@@ -83,7 +83,7 @@ pub struct Query {
     pub premium_pct: Option<f64>,
 }
 
-pub const USAGE: &str = "usage: /convert <amount> <unit> [to <unit>] [+N%]\n\
+pub const USAGE: &str = "usage: /convert <amount> <unit> [to <unit>] [+N%] · or ask: how much usd for .573 xmr\n\
 e.g. /convert $300 to xmr · /convert 2.5 xmr in eur · /convert 0.01 btc xmr · /convert $300 xmr +3%\n\
 coins: xmr btc eth bnb xrp sol trx hype zec doge ltc (+ sats)\n\
 fiat: usd eur gbp try jpy cad aud chf (or $ € £ ₺ ¥ ɱ ₿ Ξ Ł)\n\
@@ -133,7 +133,17 @@ fn markup_word_sign(word: &str) -> Option<f64> {
 
 /// Filler that reads naturally but carries no meaning: "w/ 3 markup", "plus 2% premium".
 fn is_filler(word: &str) -> bool {
-    matches!(word, "with" | "at" | "plus" | "and" | "a" | "of")
+    matches!(word, "with" | "at" | "plus" | "and" | "a" | "of" | "is" | "worth")
+}
+
+/// A token that names a unit: a one-char symbol or a word/code.
+fn token_unit(t: &str) -> Option<Unit> {
+    if t.chars().count() == 1 {
+        let c = t.chars().next()?;
+        SYMBOLS.iter().find(|(s, _)| *s == c).map(|(_, u)| *u)
+    } else {
+        unit_alias(t)
+    }
 }
 
 fn is_connector(word: &str) -> bool {
@@ -156,17 +166,19 @@ fn parse_amount(tok: &str) -> Option<f64> {
 
 /// `+3%`, `-1.5%`, `3%`, and signed bare numbers `+3` / `-2` → percent.
 fn parse_premium(tok: &str) -> Option<f64> {
-    let body = match tok.strip_suffix('%') {
-        Some(b) => b,
-        None if tok.starts_with('+') || tok.starts_with('-') => tok,
-        None => return None,
+    // "%15" is how Turkish (and some other languages) write 15%.
+    let body = match (tok.strip_suffix('%'), tok.strip_prefix('%')) {
+        (Some(b), _) => b,
+        (None, Some(b)) => b,
+        (None, None) if tok.starts_with('+') || tok.starts_with('-') => tok,
+        _ => return None,
     };
     parse_percent_number(body)
 }
 
 /// A percent value with or without `%`/sign: `3`, `3%`, `+3`, `2.5`. Used next to a markup word.
 fn parse_percent_number(tok: &str) -> Option<f64> {
-    let body = tok.strip_suffix('%').unwrap_or(tok);
+    let body = tok.strip_suffix('%').or_else(|| tok.strip_prefix('%')).unwrap_or(tok);
     let v: f64 = body.strip_prefix('+').unwrap_or(body).parse().ok()?;
     (v.is_finite() && v.abs() < 100.0).then_some(v)
 }
@@ -190,9 +202,18 @@ fn normalize(input: &str) -> String {
     }
     // "w/ 3 markup", "w/3%" → "with ..."; "3 %" → "3%".
     s = s.replace("w/", " with ");
-    while s.contains(" %") {
-        s = s.replace(" %", "%");
+    // Question marks and the like: "how much usd for .573 xmr?"
+    s = s.replace(['?', '!'], " ");
+    // "3 %" → "3%" (only after a digit, so "xmr %15" stays two tokens).
+    let mut collapsed = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    for (i, ch) in chars.iter().enumerate() {
+        if *ch == ' ' && chars.get(i + 1) == Some(&'%') && i > 0 && chars[i - 1].is_ascii_digit() {
+            continue;
+        }
+        collapsed.push(*ch);
     }
+    s = collapsed;
     // Thousands separators: "1,250.50" → "1250.50".
     s = s.replace(',', "");
     // Two-letter dollar prefixes before the bare `$` split.
@@ -215,6 +236,21 @@ pub fn parse(input: &str) -> Result<Query, String> {
     let mut tokens: Vec<String> = normalized.split_whitespace().flat_map(split_glued).collect();
     if tokens.is_empty() {
         return Err(format!("need an amount and a unit\n{USAGE}"));
+    }
+
+    // "how much usd for .573 xmr": the unit right after "how much" is the target, the rest is
+    // what you have. Leading "for" / "is" / "in" after it are just the question's grammar.
+    let mut asked_target: Option<Unit> = None;
+    let asked = tokens.len() >= 2 && tokens[0] == "how" && tokens[1] == "much";
+    if asked {
+        tokens.drain(0..2);
+        if let Some(u) = tokens.first().and_then(|t| token_unit(t)) {
+            asked_target = Some(u);
+            tokens.remove(0);
+        }
+        while tokens.first().is_some_and(|t| is_connector(t) || is_filler(t)) {
+            tokens.remove(0);
+        }
     }
 
     // Plain-text markup: "w/ 3 markup", "markup 3", "3% premium". The number next to the
@@ -246,12 +282,7 @@ pub fn parse(input: &str) -> Result<Query, String> {
 
     for tok in &tokens {
         let t = tok.as_str();
-        let unit = if t.chars().count() == 1 {
-            let c = t.chars().next().unwrap();
-            SYMBOLS.iter().find(|(s, _)| *s == c).map(|(_, u)| *u)
-        } else {
-            unit_alias(t)
-        };
+        let unit = token_unit(t);
 
         if let Some(u) = unit {
             if from.is_none() && !saw_connector {
@@ -282,7 +313,19 @@ pub fn parse(input: &str) -> Result<Query, String> {
         }
     }
 
-    let from = from.ok_or_else(|| format!("missing a unit\n{USAGE}"))?;
+    if let Some(t) = asked_target {
+        if to.is_some() {
+            return Err(format!("two targets: say how much of one thing\n{USAGE}"));
+        }
+        to = Some(t);
+    }
+    let from = from.ok_or_else(|| {
+        if asked {
+            format!("how much of what? e.g. how much usd for .573 xmr\n{USAGE}")
+        } else {
+            format!("missing a unit\n{USAGE}")
+        }
+    })?;
     if amount.is_none() && bare_signed {
         return Err(format!("amount must be above 0\n{USAGE}"));
     }
@@ -366,6 +409,36 @@ mod tests {
         assert_eq!(q("$300 xmr").premium_pct, None);
         assert_eq!(q("$300 xmr +0%").premium_pct, Some(0.0));
         assert_eq!(q("$300 xmr +3").premium_pct, Some(3.0));
+    }
+
+    #[test]
+    fn how_much_questions() {
+        let cases: &[(&str, f64, Unit, Unit)] = &[
+            ("how much usd for .573 xmr", 0.573, Unit::XMR, USD),
+            ("how much usd for .573 xmr?", 0.573, Unit::XMR, USD),
+            ("how much xmr is $300", 300.0, USD, Unit::XMR),
+            ("how much lira for 1 xmr", 1.0, Unit::XMR, TRY),
+            ("how much btc is 2 xmr", 2.0, Unit::XMR, Unit::BTC),
+            ("how much is .573 xmr", 0.573, Unit::XMR, USD),
+            ("how much is .573 xmr worth in usd", 0.573, Unit::XMR, USD),
+            ("how much for xmr", 1.0, Unit::XMR, USD),
+            ("How much USD for 0.573 XMR", 0.573, Unit::XMR, USD),
+        ];
+        for (input, amount, from, to) in cases {
+            let got = q(input);
+            assert_eq!((got.amount, got.from, got.to), (*amount, *from, *to), "{input}");
+        }
+        assert_eq!(q("how much xmr for $300 w/ 15 markup").premium_pct, Some(15.0));
+        assert!(parse("how much usd").is_err());
+        assert!(parse("how much usd for .573 xmr in eur").is_err());
+    }
+
+    #[test]
+    fn turkish_percent() {
+        assert_eq!(q(".573 xmr %15").premium_pct, Some(15.0));
+        assert_eq!(q(".573 xmr w/ %15 markup").premium_pct, Some(15.0));
+        assert_eq!(q(".573 xmr %15").amount, 0.573);
+        assert_eq!(q("$300 xmr 3 %").premium_pct, Some(3.0));
     }
 
     #[test]
