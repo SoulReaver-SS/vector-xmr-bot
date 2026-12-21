@@ -169,20 +169,46 @@ async fn main() -> vector_sdk::Result<()> {
     Ok(())
 }
 
-const HELP: &str = "Hi, I'm a price bot for XMR and other top coins. I'm not an AI chatbot: \
-I only answer the commands below, so free text won't get a conversation going.
+const HELP: &str = "Hi, I'm a price bot for Monero and other top coins. I'm not an AI chatbot: \
+I only understand the commands below, so free text won't start a conversation.
 
-/convert <amount> <unit> [to <unit>] [markup]
-  /convert $300 to xmr
-  /convert 2.5 xmr in eur
-  /convert 0.01 btc to xmr
-  /convert $300 to xmr w/ 3 markup   (or +3%)
-/xmr [usd amount]   XMR and BTC price, or USD → XMR
-/markup [percent]   save a default markup for your conversions (0 clears)
-/help               this message
+/convert: convert between coins and money
+  /convert $300 to xmr  → how much XMR $300 buys
+  /convert 2.5 xmr in eur  → 2.5 XMR in euros
+  /convert 0.01 btc to xmr  → BTC to XMR
+  /convert 1 sol  → price of 1 SOL in USD
+  /convert $300 to xmr w/ 3 markup  → also shows the amount after a 3% markup (handy for P2P quotes)
+
+  Short forms work too. These all mean the same:
+  /convert 300usd xmr
+  /convert 300 usd xmr
+  /convert $300 xmr
+  /convert 300$ -> xmr
+  /convert 300 dollars in xmr
+
+  \"to\" is optional: /convert 2.5xmr eur
+  No target: coins go to USD, money goes to XMR: /convert 2.5 xmr · /convert $300
+  k = thousand: /convert 1k lira xmr · /convert 50k sats
+  Markup, any of these: +3% · +3 · w/ 3 markup · markup 3 · 3% premium
+
+  Example reply:
+  $300.00 USD = 0.813515 XMR
+  with +3%: 0.789821 XMR
+  1 XMR = $368.77 · Kraken · just now
+
+/xmr: XMR and BTC price right now
+  /xmr 300  → how much XMR $300 buys
+
+/markup: save your own default markup
+  /markup 3  → all your conversions also show a +3% line
+  /markup  → shows your current markup
+  /markup 0  → turns it off
+
+/help: this message
 
 Coins: XMR BTC ETH BNB XRP SOL TRX HYPE ZEC DOGE LTC, sats
 Fiat: USD EUR GBP TRY JPY CAD AUD CHF
+Symbols work too: $ € £ ₺ ¥ ɱ ₿ Ξ Ł
 Prices: Kraken, CoinGecko fallback; fiat via ECB. Not financial advice.
 
 This bot is in alpha. Questions, comments or recommendations? Contact SoulReaver:
