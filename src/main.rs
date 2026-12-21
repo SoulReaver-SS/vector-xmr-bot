@@ -24,8 +24,9 @@ use std::time::Duration;
 use parse::{Coin, Fiat, Query, Unit};
 use vector_sdk::VectorBot;
 
-const ABOUT: &str = "XMR & BTC prices and conversions. Type / for commands. \
-Prices: Kraken (CoinGecko fallback), fiat via ECB rates. Not financial advice.";
+const ABOUT: &str = "XMR & top coin prices and conversions. Type / for commands. \
+Prices: Kraken (CoinGecko fallback), fiat via ECB rates. Not financial advice. \
+Alpha: questions, comments or recommendations? Contact SoulReaver: npub1nu78yt3grwq7jdp0twz56ral4ez6s2xx9zt96yjz8p89grvmzu5sdwndfa";
 
 #[tokio::main]
 async fn main() -> vector_sdk::Result<()> {
@@ -182,7 +183,10 @@ I only answer the commands below, so free text won't get a conversation going.
 
 Coins: XMR BTC ETH BNB XRP SOL TRX HYPE ZEC DOGE LTC, sats
 Fiat: USD EUR GBP TRY JPY CAD AUD CHF
-Prices: Kraken, CoinGecko fallback; fiat via ECB. Not financial advice.";
+Prices: Kraken, CoinGecko fallback; fiat via ECB. Not financial advice.
+
+This bot is in alpha. Questions, comments or recommendations? Contact SoulReaver:
+npub1nu78yt3grwq7jdp0twz56ral4ez6s2xx9zt96yjz8p89grvmzu5sdwndfa";
 
 async fn intro_due(chat_id: &str) -> bool {
     static LAST: std::sync::OnceLock<tokio::sync::Mutex<HashMap<String, std::time::Instant>>> =
