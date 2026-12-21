@@ -5,33 +5,69 @@ XMR (plus top coins) price and conversion bot for [Vector](https://vectorapp.io)
 
 ## Commands
 
-| Command | Does |
+| Command | What it does |
 | --- | --- |
-| `/convert $300 to xmr` | Free-form conversion (see below) |
-| `/xmr` | XMR and BTC price |
-| `/xmr 300` | 300 USD → XMR |
-| `/markup 3` | Save your default markup (+3%). `/markup` shows it, `/markup 0` clears it |
-| `/discount 2` | Save a default discount (−2%) instead. Shares one setting with `/markup` |
-| `/clear` | Wipes the DM from the bot's side and removes the bot's replies from the user's Vector app (hide request). The user's own messages can only be deleted by the user. DMs only |
-| `/help` | What the bot is and its commands |
+| `/convert <query>` | Convert between coins and money ([examples](#convert)) |
+| `/xmr` | XMR and BTC price right now |
+| `/xmr 300` | How much XMR $300 buys |
+| `/markup 3` | Save a default +3% markup, shown on every conversion you run |
+| `/discount 2` | Save a default 2% discount instead (same setting as `/markup`) |
+| `/markup` | Show your current default; `/markup 0` turns it off |
+| `/clear` | DMs only: wipe the conversation from the bot's side and remove its replies from your Vector app |
+| `/help` | What the bot is, w/ examples |
 
-Any other message in a DM gets the same intro: it says the bot isn't an AI chatbot and lists
-the commands (at most once a minute per chat). In Communities, ordinary chat is ignored.
+All commands show up in Vector's `/` picker w/ hints for each argument.
 
-`/convert` accepts: `$300 to xmr`, `300usd xmr`, `300$ -> xmr`, `2.5 xmr in eur`,
-`1k ₺ to xmr`, `0.01 btc to xmr`, `50k sats`, `1 btc to sats`, `1,250.50 usd to xmr`,
-`$300 xmr +3%`, `.573 xmr %15`, `how much usd for .573 xmr`, `how much xmr is $300`. In a DM,
-plain text works w/o the command (`.573 xmr`); anything it can't read gets the intro. Coins: xmr btc eth bnb xrp sol trx hype zec doge ltc, plus sats. Fiat: usd eur gbp try jpy
-cad aud chf. Symbols: $ € £ ₺ ¥ ɱ ₿ Ξ Ł. `/convert 1 sol` gives a coin's price.
-No target means crypto → USD, fiat → XMR. Fiat → fiat is refused.
+### /convert
 
-Markup can be written with symbols (`+3%`, `+3`) or in words (`w/ 3 markup`,
-`with 3% premium`, `markup 3`, `plus 2 fee`). A number next to a markup word is always a
-percent, so `3` means 3%.
+| You type | You get |
+| --- | --- |
+| `/convert $300 to xmr` | How much XMR $300 buys |
+| `/convert .573 xmr` | 0.573 XMR in USD |
+| `/convert 2.5 xmr in eur` | 2.5 XMR in euros |
+| `/convert 0.01 btc to xmr` | Coin to coin |
+| `/convert sol` | Price of 1 SOL (no amount means 1) |
+| `/convert xmr try` | Price of 1 XMR in lira |
+| `/convert 50k sats` | Sats to USD (`k` = thousand, `m` = million) |
+| `/convert how much usd for .573 xmr` | Ask it like a question |
+| `/convert how much xmr is $300` | Same, the other way |
+| `/convert $300 to xmr w/ 15 markup` | Also shows the amount after a 15% markup |
 
-Markup marks up XMR's price (in pairs w/o XMR, the coin being bought, or sold for fiat): buying XMR gets less, selling
-gets more. A saved default applies whenever a `/convert` or `/xmr` has no `+N%`;
-`+0%` skips it for one query. Defaults are stored per npub in `$VECTOR_DATA_DIR/markups.json`.
+Example reply:
+
+```
+0.5730 XMR = $211.26 USD
+with +15% (your default): $242.95 USD
+1 XMR = $368.70 · Kraken · just now
+```
+
+**Writing it your way.** These all mean the same: `300usd xmr` · `300 usd xmr` · `$300 xmr` ·
+`300$ -> xmr` · `300 dollars in xmr` · `1,250.50 usd xmr` also works. `to` / `in` are optional.
+With no target, coins convert to USD and money converts to XMR. Fiat to fiat is refused.
+
+**Markup and discount**, per query:
+
+| Markup | Discount |
+| --- | --- |
+| `+3%` · `+3` · `%3` | `-2%` · `-2` |
+| `w/ 3 markup` · `markup 3` | `w/ 2 discount` · `2% off` |
+| `3% premium` · `plus 2 fee` | `w/ 2 markdown` · `markdown 2` |
+
+A number next to a markup word is always a percent, so `3` means 3%, and `%3` (the Turkish
+way) works too. Markup raises XMR's price: buying XMR gets you less, selling it gets you more.
+In pairs w/o XMR it applies to the coin you're getting. A saved default (`/markup`,
+`/discount`) applies whenever a query has none; `+0%` skips it once.
+
+**No slash in DMs.** In a DM you can just send `.573 xmr` or `how much usd for .573 xmr`.
+Anything the bot can't read as a conversion gets the intro (at most once a minute), which
+says it's a command bot, not an AI chatbot. In Communities, ordinary chat is ignored and only
+commands get an answer.
+
+**Supported**
+
+- Coins: XMR, BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE, LTC, plus sats
+- Fiat: USD, EUR, GBP, TRY, JPY, CAD, AUD, CHF
+- Symbols: `$ € £ ₺ ¥ ɱ ₿ Ξ Ł`
 
 ## Privacy
 
