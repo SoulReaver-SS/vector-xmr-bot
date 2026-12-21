@@ -87,8 +87,8 @@ pub const USAGE: &str = "usage: /convert <amount> <unit> [to <unit>] [+N%]\n\
 e.g. /convert $300 to xmr · /convert 2.5 xmr in eur · /convert 0.01 btc xmr · /convert $300 xmr +3%\n\
 coins: xmr btc eth bnb xrp sol trx hype zec doge ltc (+ sats)\n\
 fiat: usd eur gbp try jpy cad aud chf (or $ € £ ₺ ¥ ɱ ₿ Ξ Ł)\n\
-markup: +3%, +3, w/ 3 markup · markdown: -2%, -2, w/ 2 markdown, 2% discount\n\
-/markup 3 saves a default (/markup -2 for a markdown); +0% skips it once";
+markup: +3%, +3, w/ 3 markup · discount: -2%, -2, w/ 2 discount, 2% off\n\
+/markup 3 or /discount 2 saves a default; +0% skips it once";
 
 const SYMBOLS: [(char, Unit); 9] = [
     ('$', Unit::Fiat(Fiat::Usd)),
@@ -241,6 +241,8 @@ pub fn parse(input: &str) -> Result<Query, String> {
     let mut from: Option<Unit> = None;
     let mut to: Option<Unit> = None;
     let mut saw_connector = false;
+    // A bare "+3" / "-5" w/o %: a markup next to an amount, but on its own more likely a typo'd amount.
+    let mut bare_signed = false;
 
     for tok in &tokens {
         let t = tok.as_str();
@@ -267,6 +269,7 @@ pub fn parse(input: &str) -> Result<Query, String> {
             }
             saw_connector = true;
         } else if let Some(p) = parse_premium(t) {
+            bare_signed |= !t.ends_with('%');
             if premium.replace(p).is_some() {
                 return Err(format!("only one premium, e.g. +3%\n{USAGE}"));
             }
@@ -279,8 +282,12 @@ pub fn parse(input: &str) -> Result<Query, String> {
         }
     }
 
-    let amount = amount.ok_or_else(|| format!("missing an amount\n{USAGE}"))?;
     let from = from.ok_or_else(|| format!("missing a unit\n{USAGE}"))?;
+    if amount.is_none() && bare_signed {
+        return Err(format!("amount must be above 0\n{USAGE}"));
+    }
+    // No amount means 1: "/convert xmr" is the price of 1 XMR, "/convert xmr eur" in euros.
+    let amount = amount.unwrap_or(1.0);
     if saw_connector && to.is_none() {
         return Err(format!("convert to what?\n{USAGE}"));
     }
@@ -339,6 +346,11 @@ mod tests {
             ("1k doge", 1000.0, Unit::Coin(Coin::Doge), USD),
             ("$50 to ltc w/ 2 markup", 50.0, USD, Unit::Coin(Coin::Ltc)),
             ("10 HYPE xmr", 10.0, Unit::Coin(Coin::Hype), Unit::XMR),
+            ("xmr", 1.0, Unit::XMR, USD),
+            ("xmr usd", 1.0, Unit::XMR, USD),
+            ("xmr eur", 1.0, Unit::XMR, EUR),
+            ("btc to xmr", 1.0, Unit::BTC, Unit::XMR),
+            ("sol w/ 3 markup", 1.0, Unit::Coin(Coin::Sol), USD),
         ];
         for (input, amount, from, to) in cases {
             let got = q(input);
@@ -394,7 +406,7 @@ mod tests {
 
     #[test]
     fn rejected_forms() {
-        for bad in ["", "300", "usd", "$300 to eur", "300 xmr to xmr", "300 pepe", "$300 to", "1 2 xmr", "-5 xmr", "0 xmr"] {
+        for bad in ["", "300", "$300 to eur", "300 xmr to xmr", "300 pepe", "$300 to", "1 2 xmr", "-5 xmr", "0 xmr"] {
             assert!(parse(bad).is_err(), "{bad:?} should fail");
         }
     }

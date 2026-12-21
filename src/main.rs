@@ -213,7 +213,8 @@ const HELP: &str = r#"Hi, I'm a price bot for Monero and other top coins. I'm **
 - `/convert $300 to xmr` → how much XMR $300 buys
 - `/convert 2.5 xmr in eur` → 2.5 XMR in euros
 - `/convert 0.01 btc to xmr` → BTC to XMR
-- `/convert 1 sol` → price of 1 SOL in USD
+- `/convert sol` → price of 1 SOL in USD (no amount means 1)
+- `/convert xmr eur` → price of 1 XMR in euros
 - `/convert $300 to xmr w/ 3 markup` → also shows the amount after a 3% markup (handy for P2P quotes)
 
 **Short forms work too.** These all mean the same: `300usd xmr` · `300 usd xmr` · `$300 xmr` · `300$ -> xmr` · `300 dollars in xmr`
